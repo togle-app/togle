@@ -184,10 +184,10 @@ impl Part {
         } else {
             line.last()
         };
-        let (blank_bg, blank_bg_source) = last.map_or(
-            (background, togle_session::ColorSource::Default),
-            |last| (last.background, last.style.background),
-        );
+        let (blank_bg, blank_bg_source) = last
+            .map_or((background, togle_session::ColorSource::Default), |last| {
+                (last.background, last.style.background)
+            });
         let blank = Cell {
             style: CellStyle {
                 background: blank_bg_source,
@@ -295,14 +295,12 @@ impl Reflow {
     pub fn marks(&self, source: &TerminalMarks) -> TerminalMarks {
         if !self.origins.is_empty() {
             let mut marks = TerminalMarks::default();
-            for (ry, (orig_row, &wraps)) in
-                self.origins.iter().zip(&self.wrapped_out).enumerate()
-            {
+            for (ry, (orig_row, &wraps)) in self.origins.iter().zip(&self.wrapped_out).enumerate() {
                 let last_sy = orig_row.iter().rev().find_map(|o| o.map(|(_, sy)| sy));
                 let next_has_same = last_sy.is_some_and(|sy| {
-                    self.origins
-                        .get(ry + 1)
-                        .is_some_and(|next| next.iter().any(|o| matches!(o, Some((_, ny)) if *ny == sy)))
+                    self.origins.get(ry + 1).is_some_and(|next| {
+                        next.iter().any(|o| matches!(o, Some((_, ny)) if *ny == sy))
+                    })
                 });
                 if wraps
                     || (last_sy.is_some_and(|sy| source.wrapped.contains(&sy)) && !next_has_same)
@@ -405,10 +403,10 @@ impl Reflow {
     pub fn row_of_source(&self, source_y: usize) -> Option<usize> {
         if !self.origins.is_empty() {
             let target = source_y as u16;
-            return self
-                .origins
-                .iter()
-                .position(|row| row.iter().any(|o| matches!(o, Some((_, y)) if *y == target)));
+            return self.origins.iter().position(|row| {
+                row.iter()
+                    .any(|o| matches!(o, Some((_, y)) if *y == target))
+            });
         }
         self.source_rows
             .iter()
@@ -456,11 +454,7 @@ impl Reflow {
                 }
             }
             let limit = part.shown.min(row.len());
-            let from = if continued_prev {
-                skip.min(limit)
-            } else {
-                0
-            };
+            let from = if continued_prev { skip.min(limit) } else { 0 };
             text += &row_text(&row[from..limit], |x| marked(from + x));
             before = Some((y, part));
         }
@@ -584,7 +578,9 @@ mod tests {
             assert_eq!(border_cols(line), first_cols, "{rendered:?}");
         }
         let joined = rendered.join(" ");
-        for word in ["Name", "State", "Folder", "Checkout", "page", "Working", "shop"] {
+        for word in [
+            "Name", "State", "Folder", "Checkout", "page", "Working", "shop",
+        ] {
             assert!(joined.contains(word), "missing {word} in {rendered:?}");
         }
     }

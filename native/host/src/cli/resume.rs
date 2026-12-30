@@ -261,11 +261,19 @@ pub(super) fn read_rollout_meta(path: &Path) -> Result<Value> {
     BufReader::new(File::open(path)?.take(META_LIMIT)).read_line(&mut line)?;
     ensure!(line.ends_with('\n'), "Missing Codex session header");
     let row: Value = serde_json::from_str(&line)?;
-    ensure!(row["type"] == "session_meta", "Missing Codex session header");
+    ensure!(
+        row["type"] == "session_meta",
+        "Missing Codex session header"
+    );
     Ok(row["payload"].clone())
 }
 
-pub(super) fn check_rollout_meta(meta: &Value, thread: &str, folder: &Path, account: bool) -> Result<u64> {
+pub(super) fn check_rollout_meta(
+    meta: &Value,
+    thread: &str,
+    folder: &Path,
+    account: bool,
+) -> Result<u64> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid Codex session ID"
@@ -359,7 +367,12 @@ fn rollout(home: &Path, thread: &str, links: bool) -> Result<Option<PathBuf>> {
     Ok(candidate)
 }
 
-fn find_rollout_header(home: &Path, thread: &str, started: u64, ended: u64) -> Result<(PathBuf, Value)> {
+fn find_rollout_header(
+    home: &Path,
+    thread: &str,
+    started: u64,
+    ended: u64,
+) -> Result<(PathBuf, Value)> {
     ensure!(
         legacy_claude::valid_thread(thread),
         "Invalid Codex session ID"
@@ -540,8 +553,7 @@ impl ResumeRecord {
                             .and_then(|parent| parent.file_name())
                             .and_then(|name| name.to_str())
                             == Some(self.thread.as_str())
-                        && path.file_name().and_then(|name| name.to_str())
-                            == Some("updates.jsonl"),
+                        && path.file_name().and_then(|name| name.to_str()) == Some("updates.jsonl"),
                     "Invalid saved session path"
                 );
                 let file = home.join(path);

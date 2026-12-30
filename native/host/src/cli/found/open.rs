@@ -230,7 +230,9 @@ pub(super) fn grok(home: &Path) -> HashMap<String, Open> {
         .take(NOTES)
         .filter_map(|row| {
             let thread = row["session_id"].as_str().filter(|id| valid_thread(id))?;
-            let pid = u32::try_from(row["pid"].as_u64()?).ok().filter(|&p| p > 0)?;
+            let pid = u32::try_from(row["pid"].as_u64()?)
+                .ok()
+                .filter(|&p| p > 0)?;
             let started_ms = row["pid_start"].as_u64().unwrap_or(0) / 1000;
             let live = if started_ms > 0 {
                 running(pid, started_ms)
@@ -555,7 +557,17 @@ mod tests {
         std::fs::write(home.path().join("presence").join(format!("{id}.lock")), b"")?;
         let now = super::super::millis(std::time::SystemTime::now());
         // Mere presence of a 0-byte lock file while idle does not mark open.
-        assert!(agy(home.path(), id, "CASCADE_RUN_STATUS_IDLE", false, false, now).is_none());
+        assert!(
+            agy(
+                home.path(),
+                id,
+                "CASCADE_RUN_STATUS_IDLE",
+                false,
+                false,
+                now
+            )
+            .is_none()
+        );
         // Stale running row older than 5 minutes does not mark open.
         assert!(
             agy(
@@ -569,11 +581,25 @@ mod tests {
             .is_none()
         );
         // Recent running row or waiting steps marks open.
-        let running =
-            agy(home.path(), id, "CASCADE_RUN_STATUS_RUNNING", true, false, now).unwrap();
+        let running = agy(
+            home.path(),
+            id,
+            "CASCADE_RUN_STATUS_RUNNING",
+            true,
+            false,
+            now,
+        )
+        .unwrap();
         assert!(running.working && !running.waiting);
-        let waiting =
-            agy(home.path(), id, "CASCADE_RUN_STATUS_IDLE", false, true, now - 600_000).unwrap();
+        let waiting = agy(
+            home.path(),
+            id,
+            "CASCADE_RUN_STATUS_IDLE",
+            false,
+            true,
+            now - 600_000,
+        )
+        .unwrap();
         assert!(waiting.waiting);
         Ok(())
     }

@@ -496,7 +496,11 @@ enabled_tools = ["send_message"]
         "[mcp_servers.a]\nenabled_tools = [1]",
     ] {
         fs::write(&file, broken).unwrap();
-        assert_eq!(grok(&file, &TOOLS).unwrap_err().to_string(), UNREADABLE, "{broken}");
+        assert_eq!(
+            grok(&file, &TOOLS).unwrap_err().to_string(),
+            UNREADABLE,
+            "{broken}"
+        );
     }
     let reading_dir = folder(Provider::Grok, home.path()).unwrap();
     assert!(reading_dir.ends_with("reading"));

@@ -287,10 +287,7 @@ impl Lease {
         }
         if ready.is_ok() {
             let words = burst.words.as_bytes().to_vec();
-            match state
-                .process
-                .send_by(words, guard.as_ref(), look.as_ref())
-            {
+            match state.process.send_by(words, guard.as_ref(), look.as_ref()) {
                 Ok(notice) => {
                     self.sequence += burst.count;
                     hold.record_write(writer, burst.words.as_bytes(), Instant::now());
@@ -980,10 +977,7 @@ impl Terminals {
             }
             live::Live::new(frame["next"].as_u64().unwrap_or_default(), Instant::now())
         });
-        state
-            .entry
-            .hold()
-            .add_paired_viewer(&peer.pass.keys.device);
+        state.entry.hold().add_paired_viewer(&peer.pass.keys.device);
         self.leases.insert(
             id,
             Lease {
@@ -1132,8 +1126,7 @@ impl Terminals {
                 .context("Invalid terminal history position")?;
             lease.until = peer.now.saturating_add(LEASE);
             let printed = request["printed"].as_u64();
-            let (id, pictures, viewer_size) =
-                (id.to_owned(), state.process.pictures(), lease.size);
+            let (id, pictures, viewer_size) = (id.to_owned(), state.process.pictures(), lease.size);
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || {
                 page(rows as u32, printed, |rows| {
@@ -1222,17 +1215,13 @@ impl Terminals {
                 Refusal::NoAccess("Only paired computers can resize this terminal.")
             );
             ensure!(!state.process.ended(), "This agent session ended");
-            let (cols, rows) = preferred_size(request, None).context("Invalid terminal dimensions")?;
+            let (cols, rows) =
+                preferred_size(request, None).context("Invalid terminal dimensions")?;
             let now = Instant::now();
             let ((target_cols, target_rows), others) = {
                 let mut hold = state.entry.hold();
                 (
-                    hold.set_paired_grid_at(
-                        &peer.pass.keys.device,
-                        (cols, rows),
-                        false,
-                        now,
-                    ),
+                    hold.set_paired_grid_at(&peer.pass.keys.device, (cols, rows), false, now),
                     hold.other_sizes_at(now),
                 )
             };
@@ -1259,7 +1248,10 @@ impl Terminals {
             if let Some(frame) = live_reply {
                 return Ok(Some((frame, None)));
             }
-            let coming = state.process.pictures().ask_for(Some((cols, rows)), None, 0);
+            let coming = state
+                .process
+                .pictures()
+                .ask_for(Some((cols, rows)), None, 0);
             let id = id.to_owned();
             let frame = json!({"lease": id});
             let shown: Later = Box::new(move || screen(&id, coming.wait()?));

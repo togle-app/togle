@@ -89,12 +89,7 @@ impl Default for Fitted {
 }
 
 impl Fitted {
-    fn new(
-        live: &Frame,
-        marks: &TerminalMarks,
-        columns: usize,
-        preview: Option<&Preview>,
-    ) -> Self {
+    fn new(live: &Frame, marks: &TerminalMarks, columns: usize, preview: Option<&Preview>) -> Self {
         let page = if let Some(edit) = preview {
             let mut edited = live.clone();
             if let Some(target) = edited.rows.get_mut(edit.row) {
@@ -139,9 +134,7 @@ impl Fitted {
         cursor: Option<(u16, u16)>,
         columns: usize,
     ) -> bool {
-        if self.page.source_line_count > 0
-            && self.starts.len() != self.page.source_line_count + 1
-        {
+        if self.page.source_line_count > 0 && self.starts.len() != self.page.source_line_count + 1 {
             return false;
         }
         let Some(&[start, end]) = self.starts.get(row..row + 2) else {
@@ -191,9 +184,7 @@ impl Fitted {
         self.page
             .joined_with_space
             .splice(start..end, next.joined_with_space);
-        self.page
-            .source_rows
-            .splice(start..end, next_source_rows);
+        self.page.source_rows.splice(start..end, next_source_rows);
         if count != end - start {
             for index in &mut self.starts[row + 1..] {
                 *index = *index - (end - start) + count;
@@ -697,7 +688,8 @@ impl Page {
                 }
                 page.frame.rows.push(std::mem::take(&mut frame.rows[from]));
                 page.parts.push(view.page.parts[from]);
-                page.origins.push(std::mem::take(&mut view.page.origins[from]));
+                page.origins
+                    .push(std::mem::take(&mut view.page.origins[from]));
                 page.wrapped_out.push(view.page.wrapped_out[from]);
                 page.joined_with_space
                     .push(view.page.joined_with_space[from]);

@@ -887,8 +887,8 @@ impl Pane {
         self.history = screen.history;
         self.printed = screen.scrolled;
         self.above = screen
-                    .kept
-                    .or_else(|| (screen.scrolled > 0).then_some(screen.scrolled));
+            .kept
+            .or_else(|| (screen.scrolled > 0).then_some(screen.scrolled));
         self.real(screen.taken);
         self.foresee();
     }

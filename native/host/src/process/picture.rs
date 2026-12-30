@@ -141,7 +141,9 @@ impl Coming {
                 *self = Self {
                     until: self.until,
                     tries: self.tries,
-                    ..self.of.ask_for(self.viewer_size, self.after, self.rows_back)
+                    ..self
+                        .of
+                        .ask_for(self.viewer_size, self.after, self.rows_back)
                 };
                 continue;
             }

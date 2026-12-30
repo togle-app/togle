@@ -112,9 +112,7 @@ impl TurnInput {
             switching: false,
             hurry: false,
             deferred: VecDeque::new(),
-            last_typed: now
-                .checked_sub(Duration::from_secs(60))
-                .unwrap_or(now),
+            last_typed: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
             chat_writing: false,
         }
     }
@@ -183,7 +181,11 @@ impl TurnInput {
         }
     }
 
-    pub(crate) fn try_begin_turn(&mut self, now: Instant, untyped_wait: Duration) -> Result<(), Instant> {
+    pub(crate) fn try_begin_turn(
+        &mut self,
+        now: Instant,
+        untyped_wait: Duration,
+    ) -> Result<(), Instant> {
         if self.chat_writing || !self.deferred.is_empty() {
             return Err(now + Duration::from_millis(50));
         }
@@ -395,9 +397,11 @@ fn read_tall(terminal: &mut Terminal) -> Result<TallDrawing> {
             marks.links.push(shifted);
         }
     }
-    let cursor = live_frame
-        .cursor
-        .and_then(|(x, y)| u16::try_from(offset + usize::from(y)).ok().map(|ny| (x, ny)));
+    let cursor = live_frame.cursor.and_then(|(x, y)| {
+        u16::try_from(offset + usize::from(y))
+            .ok()
+            .map(|ny| (x, ny))
+    });
     let background = live_frame.background;
     rows.extend(live_frame.rows);
     let filled = count_filled_rows(&rows);
@@ -580,7 +584,12 @@ impl Turns {
         self.disconnected
     }
 
-    pub(crate) fn observe_main_data(&mut self, bytes: &[u8], now: Instant, input: &SyncSender<Vec<u8>>) {
+    pub(crate) fn observe_main_data(
+        &mut self,
+        bytes: &[u8],
+        now: Instant,
+        input: &SyncSender<Vec<u8>>,
+    ) {
         self.has_output = true;
         self.last_output = now;
         self.raw.write(bytes);
@@ -624,8 +633,14 @@ impl Turns {
             Ok(())
         };
         if result.is_ok() {
-            ctx.gate
-                .resize(cols, rows, Instant::now(), ctx.main, *ctx.revision, ctx.live);
+            ctx.gate.resize(
+                cols,
+                rows,
+                Instant::now(),
+                ctx.main,
+                *ctx.revision,
+                ctx.live,
+            );
             let _ = self.raw.resize(cols, rows);
             self.main_size = (cols, rows);
             self.pty_size = (cols, rows);
@@ -1020,10 +1035,7 @@ impl Turns {
         ctx: &mut TurnContext<'_>,
     ) -> Option<TallDrawing> {
         let open_wait = Instant::now();
-        while self.turn_sync_open
-            && !self.disconnected
-            && open_wait.elapsed() < DRAW_OPEN_WAIT
-        {
+        while self.turn_sync_open && !self.disconnected && open_wait.elapsed() < DRAW_OPEN_WAIT {
             self.poll_queue(Duration::from_millis(2), ctx);
         }
         self.to = To::Nobody;
@@ -1298,7 +1310,8 @@ impl Turns {
         };
 
         if !restored {
-            let styled = crate::terminal_ansi::rows(&now_frame).unwrap_or_else(|_| plain_rows(&now_frame));
+            let styled =
+                crate::terminal_ansi::rows(&now_frame).unwrap_or_else(|_| plain_rows(&now_frame));
             let mut seq = b"\x1b[?2026h\x1b[999;1H".to_vec();
             seq.resize(seq.len() + above, b'\n');
             for (y, line) in styled.iter().enumerate() {
@@ -1581,8 +1594,17 @@ mod tests {
         let mut ti = TurnInput::new();
         assert_eq!(ti.record_typed_or_defer(b"a".to_vec(), &tx), Ok(false));
         assert_eq!(rx.try_recv().unwrap(), b"a");
-        assert!(ti.try_begin_turn(Instant::now(), Duration::from_secs(1)).is_err());
-        assert!(ti.try_begin_turn(Instant::now() + Duration::from_secs(2), Duration::from_secs(1)).is_ok());
+        assert!(
+            ti.try_begin_turn(Instant::now(), Duration::from_secs(1))
+                .is_err()
+        );
+        assert!(
+            ti.try_begin_turn(
+                Instant::now() + Duration::from_secs(2),
+                Duration::from_secs(1)
+            )
+            .is_ok()
+        );
         assert!(ti.is_switching());
         assert_eq!(ti.record_typed_or_defer(b"b".to_vec(), &tx), Ok(true));
         assert_eq!(ti.record_typed_or_defer(b"c".to_vec(), &tx), Ok(true));
@@ -2360,9 +2382,7 @@ time.sleep(10)
                 .spawn()?;
             let wait_port = Instant::now();
             while wait_port.elapsed() < Duration::from_secs(5) {
-                if std::fs::read_to_string(&port_file)
-                    .is_ok_and(|s| !s.trim().is_empty())
-                {
+                if std::fs::read_to_string(&port_file).is_ok_and(|s| !s.trim().is_empty()) {
                     break;
                 }
                 thread::sleep(Duration::from_millis(50));
@@ -2406,7 +2426,10 @@ time.sleep(10)
             ];
             match name {
                 "claude" => {
-                    env_args.push(format!("CLAUDE_CONFIG_DIR={}", prof.join("claude").display()));
+                    env_args.push(format!(
+                        "CLAUDE_CONFIG_DIR={}",
+                        prof.join("claude").display()
+                    ));
                     env_args.push(format!("ANTHROPIC_BASE_URL={url}"));
                 }
                 "codex" => env_args.push(format!("CODEX_HOME={}", prof.join(".codex").display())),
@@ -2443,13 +2466,12 @@ time.sleep(10)
                 thread::sleep(Duration::from_millis(150));
             }
             let base_screen = frame_text(&process);
-            let base_letters: String = base_screen
-                .chars()
-                .filter(|c| c.is_alphabetic())
-                .collect();
+            let base_letters: String = base_screen.chars().filter(|c| c.is_alphabetic()).collect();
             let target_letters: String = want.chars().filter(|c| c.is_alphabetic()).collect();
             if !base_letters.contains(&target_letters) {
-                failures.push(format!("{name}: never reached expected reply; screen:\n{base_screen}"));
+                failures.push(format!(
+                    "{name}: never reached expected reply; screen:\n{base_screen}"
+                ));
                 let _ = process.stop();
                 let _ = stub.kill();
                 let _ = stub.wait();
@@ -2520,7 +2542,12 @@ time.sleep(10)
             let _ = process.send(b"\x7f\x7f".to_vec());
             eprintln!(
                 "{name}: rounds={} main_touched={} main_lost_target={} wheeled={} muted={} key_seen={}",
-                stats.rounds, stats.main_touched, main_changed, stats.wheeled, stats.muted, key_seen
+                stats.rounds,
+                stats.main_touched,
+                main_changed,
+                stats.wheeled,
+                stats.muted,
+                key_seen
             );
             if stats.rounds < 30 {
                 failures.push(format!("{name}: only ran {} rounds", stats.rounds));
@@ -2553,13 +2580,18 @@ time.sleep(10)
             let _ = stub.kill();
             let _ = stub.wait();
         }
-        assert!(failures.is_empty(), "real-agent failures:\n{}", failures.join("\n---\n"));
+        assert!(
+            failures.is_empty(),
+            "real-agent failures:\n{}",
+            failures.join("\n---\n")
+        );
         Ok(())
     }
 
     #[cfg(unix)]
     #[test]
-    fn three_devices_view_native_live_and_paginated_tall_and_fallback_while_writing() -> Result<()> {
+    fn three_devices_view_native_live_and_paginated_tall_and_fallback_while_writing() -> Result<()>
+    {
         if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
             return Ok(());
         }
@@ -2645,7 +2677,11 @@ while True:
         let mac_top = plain_rows(&mac_page_frame).join("\n");
         assert!(mac_top.contains("V1 HDR 105x761"), "{mac_top}");
         let mac_ansi = crate::terminal_ansi::ansi(&mac_page_frame)?;
-        assert!(mac_ansi.len() < 48_000, "mac page ansi too big: {}", mac_ansi.len());
+        assert!(
+            mac_ansi.len() < 48_000,
+            "mac page ansi too big: {}",
+            mac_ansi.len()
+        );
 
         // Phone (46x28) simultaneously gets its own live drawing and independent scroll position.
         let mut phone_live = reader.viewer_for(Some((46, 28)), None, 0, true)?;
@@ -2653,7 +2689,10 @@ while True:
         let phone_kept = phone_live.kept.unwrap_or(0);
         let phone_rev = phone_live.revision;
         let phone_frame = phone_live.picture()?.expect("phone frame");
-        assert_eq!((phone_frame.rows[0].len(), phone_frame.rows.len()), (46, 28));
+        assert_eq!(
+            (phone_frame.rows[0].len(), phone_frame.rows.len()),
+            (46, 28)
+        );
         assert!(plain_rows(&phone_frame)[0].contains("V1 HDR 46x28"));
         assert!(phone_kept >= 60, "phone kept={phone_kept}");
         let mut phone_page = reader.viewer_for(Some((46, 28)), None, 40, true)?;
@@ -2661,12 +2700,19 @@ while True:
         let phone_mid = plain_rows(&phone_page_frame).join("\n");
         assert!(phone_mid.contains("AT 46x1650"), "{phone_mid}");
         let phone_ansi = crate::terminal_ansi::ansi(&phone_page_frame)?;
-        assert!(phone_ansi.len() < 48_000, "phone page ansi too big: {}", phone_ansi.len());
+        assert!(
+            phone_ansi.len() < 48_000,
+            "phone page ansi too big: {}",
+            phone_ansi.len()
+        );
 
         // Legacy unpacked viewer (None size) still sees main (cropped to 150x32).
         let legacy = reader.viewer(None, 0, false)?;
         let legacy_text = plain_rows(legacy.frame.as_ref().unwrap()).join("\n");
-        assert!(legacy_text.contains("V1 ITEM 043 AT 190x45"), "{legacy_text}");
+        assert!(
+            legacy_text.contains("V1 ITEM 043 AT 190x45"),
+            "{legacy_text}"
+        );
 
         // When program writes new output (V2), non-main live falls back to main (190x45)
         // immediately, then upgrades to fresh V2 native drawings after the next silent turn.

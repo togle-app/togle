@@ -185,7 +185,10 @@ fn letters(rig: &mut Rig) -> Result<()> {
     // Codex and Grok take nothing from the project, not even its settings.
     for provider in [Provider::Codex, Provider::Grok] {
         let place = fs::read_to_string(rig.left(provider, "folder.txt"))?;
-        assert!(Path::new(&place).ends_with("reading"), "{provider:?}: {place}");
+        assert!(
+            Path::new(&place).ends_with("reading"),
+            "{provider:?}: {place}"
+        );
     }
     Ok(())
 }

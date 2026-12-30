@@ -8,9 +8,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use togle_native_ghostty::Terminal;
 use togle_session::{Frame, PackedFrame, Screen, ScreenView};
-pub(crate) use turns::{DeferError, HeldNotify, PtyResize, TurnInput, TurnTimings};
 #[cfg(test)]
 pub(crate) use turns::DeviceDrawing;
+pub(crate) use turns::{DeferError, HeldNotify, PtyResize, TurnInput, TurnTimings};
 
 const MAX_HOLD: Duration = Duration::from_secs(1);
 const RESIZE_QUIET: Duration = Duration::from_millis(30);
@@ -191,9 +191,7 @@ impl SyncParser {
                     }
                     b'h' | b'l' => {
                         self.state = SyncState::Normal;
-                        if !overflow
-                            && params[..len].split(|&b| b == b';').any(|p| p == b"2026")
-                        {
+                        if !overflow && params[..len].split(|&b| b == b';').any(|p| p == b"2026") {
                             let end = index + 1;
                             return Some(if byte == b'h' {
                                 SyncEvent::Open { end }
@@ -411,10 +409,7 @@ impl Gate {
         }
         let (started, old_filled) = match self.resize.as_ref() {
             Some(existing) => (existing.started, existing.old_filled),
-            None => (
-                now,
-                live.0.as_ref().map_or(0, |v| filled_rows(&v.frame)),
-            ),
+            None => (now, live.0.as_ref().map_or(0, |v| filled_rows(&v.frame))),
         };
         if terminal.resize(cols, rows).is_ok() {
             self.resize = Some(ResizeHold {
@@ -1361,7 +1356,10 @@ mod tests {
         assert!(!done_text.contains("HALF2"), "{done_text}");
         assert!(changes.load(Ordering::SeqCst) > notified_before);
         let inspect = inspect_text(&renderer);
-        assert!(inspect.contains("HALF DONE") && !inspect.contains("HALF2"), "{inspect}");
+        assert!(
+            inspect.contains("HALF DONE") && !inspect.contains("HALF2"),
+            "{inspect}"
+        );
 
         // Close second picture.
         renderer.feed_pending(b"\x1b[?2026l".to_vec());

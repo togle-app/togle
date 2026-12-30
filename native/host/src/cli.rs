@@ -1255,7 +1255,9 @@ impl Journal {
         let state = self.state.try_lock().ok()?;
         let usage = state.archive.progress.usage();
         Some(Usage {
-            context: usage.context.or_else(|| state.archive.context_usage.clone()),
+            context: usage
+                .context
+                .or_else(|| state.archive.context_usage.clone()),
             ..usage
         })
     }

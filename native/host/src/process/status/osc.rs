@@ -489,10 +489,7 @@ mod tests {
             let packet = format!("\x1b]9;{payload}\x07");
             let mut scanner = Scanner::default();
             assert_eq!(
-                packet
-                    .as_bytes()
-                    .chunks(1)
-                    .find_map(|b| scanner.observe(b)),
+                packet.as_bytes().chunks(1).find_map(|b| scanner.observe(b)),
                 Some(Signal {
                     status: expected,
                     structured: true

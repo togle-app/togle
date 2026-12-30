@@ -4,7 +4,9 @@ mod attached;
 pub(crate) mod picture;
 mod shell;
 mod status;
-use crate::renderer::{DeferError, Renderer, RendererConfig, Snapshot, TurnInput, TurnTimings, patience};
+use crate::renderer::{
+    DeferError, Renderer, RendererConfig, Snapshot, TurnInput, TurnTimings, patience,
+};
 use anyhow::{Context, Result};
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub(crate) use shell::ShellRead;
@@ -108,8 +110,8 @@ impl Transcript {
         }
         self.revision = self.revision.wrapping_add(1);
         if let Some(signal) = self.osc.observe(bytes) {
-            let replace = signal.structured
-                || !matches!(self.osc_signal, Some((prev, _)) if prev.structured);
+            let replace =
+                signal.structured || !matches!(self.osc_signal, Some((prev, _)) if prev.structured);
             if replace {
                 self.osc_signal = Some((signal, self.revision));
             }
@@ -255,12 +257,8 @@ impl ScreenRead {
         history_rows: u32,
         viewer_packed: Option<bool>,
     ) -> Result<Screen> {
-        let (snapshot, exit_code) = self.snapshot_for(
-            viewer_size,
-            revision,
-            history_rows,
-            viewer_packed.is_some(),
-        )?;
+        let (snapshot, exit_code) =
+            self.snapshot_for(viewer_size, revision, history_rows, viewer_packed.is_some())?;
         let mut screen = match viewer_packed {
             Some(packed) => snapshot.sent(packed),
             None => snapshot.raw(),
@@ -1973,10 +1971,7 @@ impl Line {
 
     #[cfg(test)]
     pub(crate) fn turn_stats(&self) -> Result<crate::renderer::turns::TurnStats> {
-        self.renderer
-            .as_ref()
-            .context("No renderer")?
-            .turn_stats()
+        self.renderer.as_ref().context("No renderer")?.turn_stats()
     }
 
     #[cfg(test)]

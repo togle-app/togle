@@ -159,7 +159,12 @@ impl Hold {
     }
 
     #[cfg(feature = "reach-setup")]
-    pub fn set_paired_grid(&mut self, device: &str, size: (u16, u16), is_phone: bool) -> (u16, u16) {
+    pub fn set_paired_grid(
+        &mut self,
+        device: &str,
+        size: (u16, u16),
+        is_phone: bool,
+    ) -> (u16, u16) {
         self.set_paired_grid_at(device, size, is_phone, Instant::now())
     }
 
@@ -383,7 +388,10 @@ impl Hold {
     /// Any window can acquire input with its own sequence counter.
     pub fn take(&mut self, client: u64) -> Result<u64> {
         self.local_viewers.insert(client);
-        Ok(*self.local_writers.entry(client).or_insert(self.total_inputs))
+        Ok(*self
+            .local_writers
+            .entry(client)
+            .or_insert(self.total_inputs))
     }
 
     pub fn release(&mut self, client: u64) -> Result<()> {
@@ -667,9 +675,7 @@ impl Terminals {
                 let taken = row.hold.lock().unwrap().take(client);
                 taken.map(|next_input| Reply::Acquired { next_input })
             }
-            Action::Release { .. } => {
-                row.hold.lock().unwrap().release(client).map(|()| Reply::Ok)
-            }
+            Action::Release { .. } => row.hold.lock().unwrap().release(client).map(|()| Reply::Ok),
             Action::Resize { cols, rows, .. } => {
                 let target = {
                     let now = Instant::now();
@@ -734,8 +740,7 @@ impl Terminals {
                     continue;
                 }
                 (Err(error), _)
-                    if (error.is::<WriterBusy>()
-                        || error.is::<crate::process::InputFull>())
+                    if (error.is::<WriterBusy>() || error.is::<crate::process::InputFull>())
                         && started.elapsed() < wait_limit =>
                 {
                     drop(rows);
@@ -1149,7 +1154,10 @@ mod tests {
                 let almost = t0 + DEPARTURE_GRACE - Duration::from_secs(1);
                 assert!(!hold.prune_at(almost));
                 assert_eq!(hold.target_size_at(almost), Some((140, 42)));
-                assert_eq!(hold.other_sizes_at(almost), vec![(120, 48), (105, 30), (46, 28)]);
+                assert_eq!(
+                    hold.other_sizes_at(almost),
+                    vec![(120, 48), (105, 30), (46, 28)]
+                );
 
                 // Rejoining within 2 minutes clears the grace timer.
                 let rejoin = t0 + Duration::from_secs(60);
@@ -1158,7 +1166,10 @@ mod tests {
                     (140, 42)
                 );
                 assert!(!hold.prune_at(t0 + Duration::from_secs(180)));
-                assert_eq!(hold.target_size_at(t0 + Duration::from_secs(180)), Some((140, 42)));
+                assert_eq!(
+                    hold.target_size_at(t0 + Duration::from_secs(180)),
+                    Some((140, 42))
+                );
 
                 // Leaving again and waiting the full 2 minutes falls back to the next computer.
                 hold.leave_paired_grid_at("pc-b", rejoin);
@@ -1235,7 +1246,10 @@ mod tests {
             started_rx.recv()?;
             thread::sleep(Duration::from_millis(30));
             // Client 2 must wait while client 1 finishes its paste.
-            assert_eq!(typed.try_iter().flatten().collect::<Vec<_>>(), b"\x1b[200~hello ");
+            assert_eq!(
+                typed.try_iter().flatten().collect::<Vec<_>>(),
+                b"\x1b[200~hello "
+            );
             assert!(matches!(
                 ask(&terminals, 1, keys(7, 1, b"world\x1b[201~"))?,
                 Reply::Queued

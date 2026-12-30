@@ -1126,7 +1126,8 @@ fn a_title_is_one_short_line_without_credentials() {
 }
 
 #[test]
-fn grok_lists_interactive_sessions_skips_headless_and_reading_and_resolves_found_file() -> Result<()> {
+fn grok_lists_interactive_sessions_skips_headless_and_reading_and_resolves_found_file() -> Result<()>
+{
     let home = Home::new();
     let (folder, _) = home.account(Provider::Grok);
     let data = crate::codex::dev_home()?;
@@ -1193,13 +1194,19 @@ fn grok_lists_interactive_sessions_skips_headless_and_reading_and_resolves_found
         json!([{"session_id": ONE, "pid": std::process::id(), "pid_start": now_us}]).to_string(),
     )?;
     let found = home.look();
-    assert_eq!(titles(&found), ["Fallback prompt title", "Prune the hedges"]);
+    assert_eq!(
+        titles(&found),
+        ["Fallback prompt title", "Prune the hedges"]
+    );
     let one = found.iter().find(|row| row.thread == ONE).unwrap();
     assert_eq!(one.session().outside, Some(Outside::Terminal));
     let record = one.source(&home.root)?;
     assert_eq!(
         record.file()?,
-        folder.join("sessions/bucket").join(ONE).join("updates.jsonl")
+        folder
+            .join("sessions/bucket")
+            .join(ONE)
+            .join("updates.jsonl")
     );
     Ok(())
 }

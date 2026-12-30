@@ -207,10 +207,9 @@ impl Counter {
                 let sid = value["sessionId"].as_str().unwrap_or(id);
                 if let Some(turns) = value["turns"].as_array() {
                     for turn in turns {
-                        if let (Some(at), Some(tokens)) = (
-                            timestamp(&turn["endedAt"]),
-                            turn["totalTokens"].as_u64(),
-                        ) {
+                        if let (Some(at), Some(tokens)) =
+                            (timestamp(&turn["endedAt"]), turn["totalTokens"].as_u64())
+                        {
                             let n = turn["turnNumber"].as_u64().unwrap_or(0);
                             include(
                                 &mut self.charges,
@@ -228,11 +227,7 @@ impl Counter {
         if provider == Provider::Antigravity {
             let wal = path.with_extension("db-wal");
             let wal_active = fs::metadata(&wal).is_ok_and(|meta| meta.len() > 0);
-            if !wal_active
-                && !self.incomplete
-                && self.size == size
-                && self.modified == modified
-            {
+            if !wal_active && !self.incomplete && self.size == size && self.modified == modified {
                 return Ok(());
             }
             self.created = created;
@@ -253,7 +248,9 @@ impl Counter {
                 )
                 .map_err(|err| io::Error::other(err.to_string()))?;
             let rows = query
-                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+                .query_map([], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })
                 .map_err(|err| io::Error::other(err.to_string()))?;
             for row in rows.flatten() {
                 if let Some((Some(at), tokens, _)) = crate::cli::agy_step_usage(&row.1) {
@@ -443,7 +440,9 @@ impl Files {
                 }
                 continue;
             }
-            if !metadata.is_file() || (matches!(provider, Provider::Claude | Provider::Grok) && depth == 2) {
+            if !metadata.is_file()
+                || (matches!(provider, Provider::Claude | Provider::Grok) && depth == 2)
+            {
                 continue;
             }
             if provider == Provider::Grok {
