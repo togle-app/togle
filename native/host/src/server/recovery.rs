@@ -64,13 +64,12 @@ impl Host {
     }
 
     pub(super) fn reserved_aliases(&self) -> impl Iterator<Item = u64> + '_ {
-        self.repairs
-            .values()
-            .map(|proof| proof.alias)
-            .chain(self.threads.iter().filter_map(|(&owner, t)| {
-                (owner < found::BASE && t.provider == Provider::Codex)
-                    .then(|| found::number(t.provider, &t.profile, &t.thread))
-            }))
+        self.repairs.values().map(|proof| proof.alias).chain(
+            self.threads
+                .iter()
+                .filter(|&(&owner, t)| owner < found::BASE && t.provider == Provider::Codex)
+                .map(|(_, t)| found::number(t.provider, &t.profile, &t.thread)),
+        )
     }
 
     pub(super) fn reserved_alias(&self, id: u64) -> bool {

@@ -144,9 +144,7 @@ struct PaintKey {
 fn paint_key(c: &TCell, default_bg: Rgb) -> PaintKey {
     let inverse = c.cell.style.has(CellStyle::INVERSE);
     let bg_source = c.cell.style.background;
-    let bg_rgb = if bg_source != ColorSource::Default {
-        c.cell.background
-    } else if c.cell.background != default_bg {
+    let bg_rgb = if bg_source != ColorSource::Default || c.cell.background != default_bg {
         c.cell.background
     } else {
         Rgb(0, 0, 0)
@@ -419,7 +417,9 @@ fn mark_prefix_len(s: &str) -> Option<usize> {
 }
 
 fn is_plain_rule_text(s: &str) -> bool {
-    !s.is_empty() && s.chars().all(|c| matches!(c, '-' | '=' | '+' | '|') || c.is_whitespace())
+    !s.is_empty()
+        && s.chars()
+            .all(|c| matches!(c, '-' | '=' | '+' | '|') || c.is_whitespace())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -537,7 +537,10 @@ fn prose(t: &str) -> bool {
     let last_ch = t.chars().last().unwrap_or(' ');
     (commas as f64) <= (words.len() as f64) * 0.4
         && (plain as f64) >= (words.len() as f64) * 0.75
-        && !matches!(last_ch, '{' | '}' | ';' | '=' | '<' | '>' | '|' | '&' | '\\')
+        && !matches!(
+            last_ch,
+            '{' | '}' | ';' | '=' | '<' | '>' | '|' | '&' | '\\'
+        )
 }
 
 fn calm(rows: &[Vec<TCell>], y: usize, x: usize) -> bool {
@@ -568,7 +571,9 @@ fn para(
             && kinds[j] == Kind::Text
             && first(&rows[j]) == hang
             && calm(rows, j, hang)
-            && rows[j].get(hang).is_some_and(|c| paint_key(c, bg) == paint_a)
+            && rows[j]
+                .get(hang)
+                .is_some_and(|c| paint_key(c, bg) == paint_a)
         {
             let q_used = used(&rows[j]);
             let q_text = row_text(&rows[j], hang, q_used);
@@ -605,10 +610,7 @@ fn para(
         }
     }
 
-    let known: BTreeSet<usize> = pads
-        .get(&src)
-        .cloned()
-        .unwrap_or_else(|| (0..7).collect());
+    let known: BTreeSet<usize> = pads.get(&src).cloned().unwrap_or_else(|| (0..7).collect());
     for q in (i + 2..=j).rev() {
         let mut cs: Vec<TCell> = r[a.min(r_used)..r_used].to_vec();
         for y in i + 1..q {
@@ -620,15 +622,16 @@ fn para(
                 && is_wide_str(&cs[cs.len() - 2].cell.text);
             if !join_no_space {
                 let prev_used = used(&rows[y - 1]);
-                let like = prev_used.checked_sub(1).and_then(|idx| rows[y - 1].get(idx));
-                cs.push(like.map_or_else(|| TCell::plain_space(bg), |c| TCell::painted_space(c, bg)));
+                let like = prev_used
+                    .checked_sub(1)
+                    .and_then(|idx| rows[y - 1].get(idx));
+                cs.push(
+                    like.map_or_else(|| TCell::plain_space(bg), |c| TCell::painted_space(c, bg)),
+                );
             }
             cs.extend_from_slice(nxt);
         }
-        let want_rows: Vec<Vec<TCell>> = rows[i..q]
-            .iter()
-            .map(|x| x[..used(x)].to_vec())
-            .collect();
+        let want_rows: Vec<Vec<TCell>> = rows[i..q].iter().map(|x| x[..used(x)].to_vec()).collect();
         let want = lines_of(&want_rows);
         let ok: BTreeSet<usize> = (0..7)
             .filter(|&p| {
@@ -813,9 +816,7 @@ fn narrow(block: &[Vec<TCell>], cross: &[usize], bg: Rgb) -> Vec<Vec<TCell>> {
 }
 
 fn table(block: &[Vec<TCell>], width: usize, bg: Rgb) -> Option<Vec<Vec<TCell>>> {
-    let boxed = block
-        .iter()
-        .any(|r| r.iter().any(|c| is_bv(&c.cell.text)));
+    let boxed = block.iter().any(|r| r.iter().any(|c| is_bv(&c.cell.text)));
     let is_rule = |r: &Vec<TCell>| {
         let u = used(r);
         u > 0
@@ -831,7 +832,9 @@ fn table(block: &[Vec<TCell>], width: usize, bg: Rgb) -> Option<Vec<Vec<TCell>>>
         .filter(|(_, r)| is_rule(r))
         .map(|(y, _)| y)
         .collect();
-    let body: Vec<usize> = (0..block.len()).filter(|y| !rule_rows.contains(y)).collect();
+    let body: Vec<usize> = (0..block.len())
+        .filter(|y| !rule_rows.contains(y))
+        .collect();
     if rule_rows.len() < 2
         || body.len() < if boxed { 1 } else { 3 }
         || body.iter().any(|y| body.contains(&(y + 1)))
@@ -881,7 +884,11 @@ fn table(block: &[Vec<TCell>], width: usize, bg: Rgb) -> Option<Vec<Vec<TCell>>>
             let slice = if p < end { &block[y][p..end] } else { &[] };
             let u = used(slice);
             let f = first(slice);
-            let content = if u > 0 { slice[f..u].to_vec() } else { Vec::new() };
+            let content = if u > 0 {
+                slice[f..u].to_vec()
+            } else {
+                Vec::new()
+            };
             cells.insert((y, i), content);
         }
     }
@@ -911,12 +918,9 @@ fn table(block: &[Vec<TCell>], width: usize, bg: Rgb) -> Option<Vec<Vec<TCell>>>
         })
         .collect();
     while size.iter().sum::<usize>() + frame_w > width {
-        let Some(idx) = (0..cols.len())
+        let idx = (0..cols.len())
             .filter(|&i| size[i] > least[i])
-            .max_by_key(|&i| size[i])
-        else {
-            return None;
-        };
+            .max_by_key(|&i| size[i])?;
         size[idx] -= 1;
     }
     let mut out = Vec::new();
@@ -989,10 +993,7 @@ fn table(block: &[Vec<TCell>], width: usize, bg: Rgb) -> Option<Vec<Vec<TCell>>>
                     x.push(TCell::plain_space(bg));
                 }
                 x.extend_from_slice(t);
-                let fill_n = size[i]
-                    .saturating_sub(2 * pad)
-                    .saturating_sub(t.len())
-                    + pad;
+                let fill_n = size[i].saturating_sub(2 * pad).saturating_sub(t.len()) + pad;
                 x.resize_with(x.len() + fill_n, || TCell::plain_space(bg));
             }
             if boxed {
@@ -1068,7 +1069,7 @@ fn boxes(
                 let mut i = 0;
                 while i < block.len() {
                     if flat(&block[i]) {
-                        let mid = if r2 <= block[i].len() && l + 1 <= r2 {
+                        let mid = if r2 <= block[i].len() && l < r2 {
                             &block[i][l + 1..r2]
                         } else if l + 1 < block[i].len() {
                             &block[i][l + 1..]
@@ -1135,9 +1136,8 @@ fn boxes(
         .zip(&cols)
         .filter(|(r, c)| {
             !c.is_empty()
-                && (0..used(r)).all(|i| {
-                    is_empty(r, i) || is_h(&r[i].cell.text) || is_bv(&r[i].cell.text)
-                })
+                && (0..used(r))
+                    .all(|i| is_empty(r, i) || is_h(&r[i].cell.text) || is_bv(&r[i].cell.text))
                 && flat(r)
         })
         .map(|(_, c)| c)
@@ -1259,7 +1259,13 @@ fn fit(
                 i += 1;
             }
             Kind::Rule => {
-                push_filled(&mut out, stretch(r, used(r), src, width, bg), false, false, r);
+                push_filled(
+                    &mut out,
+                    stretch(r, used(r), src, width, bg),
+                    false,
+                    false,
+                    r,
+                );
                 i += 1;
             }
             Kind::Box | Kind::Grid => {
@@ -1422,8 +1428,7 @@ fn fit(
                         let ru = used(r);
                         fa >= width
                             && r[fa..ru].iter().all(|c| {
-                                (c.is_cursor || c.is_painted_mark)
-                                    && c.cell.text.trim().is_empty()
+                                (c.is_cursor || c.is_painted_mark) && c.cell.text.trim().is_empty()
                             })
                     } {
                         let fa = first(r);
@@ -1538,10 +1543,9 @@ fn mark_isolated_painted_cells(row: &mut [TCell], bg: Rgb) {
         }
     };
     let is_blank = |c: &Cell| c.text.is_empty() || c.text == " ";
-    let Some(last) = row
-        .iter()
-        .rposition(|tc| tc.cell.selected || tc.is_cursor || paper(&tc.cell) != (bg, false) || !is_blank(&tc.cell))
-    else {
+    let Some(last) = row.iter().rposition(|tc| {
+        tc.cell.selected || tc.is_cursor || paper(&tc.cell) != (bg, false) || !is_blank(&tc.cell)
+    }) else {
         return;
     };
     let end = last + 1;
@@ -1562,7 +1566,12 @@ fn mark_isolated_painted_cells(row: &mut [TCell], bg: Rgb) {
     }
 }
 
-pub(super) fn view(source: &Frame, marks: &TerminalMarks, columns: usize, alt: bool) -> StrictOutput {
+pub(super) fn view(
+    source: &Frame,
+    marks: &TerminalMarks,
+    columns: usize,
+    alt: bool,
+) -> StrictOutput {
     let columns = columns.max(1);
     let src_cols = source.rows.first().map_or(0, Vec::len).max(1);
     let bg = source.background;
@@ -1726,7 +1735,11 @@ mod tests {
                 let mut row = Vec::new();
                 for ch in line.chars() {
                     row.push(Cell {
-                        text: if ch == ' ' { String::new() } else { ch.to_string() },
+                        text: if ch == ' ' {
+                            String::new()
+                        } else {
+                            ch.to_string()
+                        },
                         style: CellStyle::default(),
                         foreground: Rgb(255, 255, 255),
                         background: BLACK,
@@ -1796,8 +1809,9 @@ mod tests {
             .iter()
             .enumerate()
             .filter(|(_, r)| {
-                r.iter()
-                    .all(|c| c.text.trim().is_empty() || matches!(c.text.as_str(), "-" | "=" | "+" | "|"))
+                r.iter().all(|c| {
+                    c.text.trim().is_empty() || matches!(c.text.as_str(), "-" | "=" | "+" | "|")
+                })
             })
             .map(|(y, _)| y)
             .collect();
@@ -1820,10 +1834,12 @@ mod tests {
                         *seen.entry((sx, sy)).or_insert(0) += 1;
                     }
                 }
-                if is_wide_str(&cell.text)
-                    && (rx + 1 >= row.len() || !row[rx + 1].text.is_empty())
+                if is_wide_str(&cell.text) && (rx + 1 >= row.len() || !row[rx + 1].text.is_empty())
                 {
-                    return Err(format!("wide char lost second half at ({rx},{ry}): {:?}", cell.text));
+                    return Err(format!(
+                        "wide char lost second half at ({rx},{ry}): {:?}",
+                        cell.text
+                    ));
                 }
             }
         }
@@ -1909,12 +1925,21 @@ mod tests {
     #[test]
     fn all_36_hard_layouts_pass_without_damage() {
         let code: Vec<String> = vec![
-            format!("{}let base: u64 = lines.iter().map(|line| line.price).sum();", " ".repeat(24)),
-            format!("{}if base == 0 {{ return Err(fmt::Error); }}", " ".repeat(28)),
+            format!(
+                "{}let base: u64 = lines.iter().map(|line| line.price).sum();",
+                " ".repeat(24)
+            ),
+            format!(
+                "{}if base == 0 {{ return Err(fmt::Error); }}",
+                " ".repeat(28)
+            ),
             format!("{}Ok(base)", " ".repeat(24)),
         ];
         let long_code: Vec<String> = vec![
-            format!("{}let base: u64 = lines.iter().map(|line| line.price * u64::from(line.qty)).filter(|price| *price > 0).chain(extra.iter().map(|item| item.price)).inspect(|x| log(x)).sum::<u64>();", " ".repeat(24)),
+            format!(
+                "{}let base: u64 = lines.iter().map(|line| line.price * u64::from(line.qty)).filter(|price| *price > 0).chain(extra.iter().map(|item| item.price)).inspect(|x| log(x)).sum::<u64>();",
+                " ".repeat(24)
+            ),
             format!("{}Ok(base)", " ".repeat(24)),
         ];
         let pane = |a: String, b: String| format!("│ {a:<90} │ {b:<90} │");
@@ -1943,12 +1968,34 @@ mod tests {
                 &format!("src/kitchen/printer_{i}/main.rs"),
             ));
         }
-        rich.push(format!("└{}┴{}┴{}┘", "─".repeat(32), "─".repeat(52), "─".repeat(42)));
+        rich.push(format!(
+            "└{}┴{}┴{}┘",
+            "─".repeat(32),
+            "─".repeat(52),
+            "─".repeat(42)
+        ));
 
-        let bar: Vec<String> = ["▎ fn total() {", "▎     let base = 1;", "▎         deeper(base);", "▎ }"]
-            .into_iter().map(str::to_owned).collect();
-        let tree: Vec<String> = ["shop", "├── src", "│   ├── cart", "│   │   ├── total.rs", "│   │   └── line.rs", "│   └── main.rs", "└── Cargo.toml"]
-            .into_iter().map(str::to_owned).collect();
+        let bar: Vec<String> = [
+            "▎ fn total() {",
+            "▎     let base = 1;",
+            "▎         deeper(base);",
+            "▎ }",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let tree: Vec<String> = [
+            "shop",
+            "├── src",
+            "│   ├── cart",
+            "│   │   ├── total.rs",
+            "│   │   └── line.rs",
+            "│   └── main.rs",
+            "└── Cargo.toml",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let logs: Vec<String> = (0..6)
             .map(|i| {
                 let fields = (0..8).map(|k| format!("field{k}=value{k}")).collect::<Vec<_>>().join(" ");
@@ -1960,7 +2007,9 @@ mod tests {
             "面条和米饭都很好吃".repeat(12),
             format!("  - {}", "订单打印了两次因为打印机没有及时回答".repeat(6)),
         ];
-        let mut ps = vec!["PID     USER      PRI  NI  VIRT   RES    SHR S  CPU% MEM%   TIME+  Command".to_owned()];
+        let mut ps = vec![
+            "PID     USER      PRI  NI  VIRT   RES    SHR S  CPU% MEM%   TIME+  Command".to_owned(),
+        ];
         for i in 0..8 {
             ps.push(format!("{:<7} lume      20   0  {}M  {}M  {}M S   {i}.0  0.{i}   0:0{i}.11 /usr/local/bin/some-server --port {} --config /etc/server-{i}.toml --verbose", 1000 + i, 400 + i, 80 + i, 20 + i, 8000 + i));
         }
@@ -1976,7 +2025,11 @@ mod tests {
                 format!("{i} Long Street, some town far away")
             ));
         }
-        let mut git = vec![format!("╭─Files{}╮╭─Diff{}╮", "─".repeat(54), "─".repeat(121))];
+        let mut git = vec![format!(
+            "╭─Files{}╮╭─Diff{}╮",
+            "─".repeat(54),
+            "─".repeat(121)
+        )];
         for i in 0..6 {
             git.push(format!(
                 "│{:<60}││{:<126}│",
@@ -1987,7 +2040,10 @@ mod tests {
         git.push(format!("╰{}╯╰{}╯", "─".repeat(60), "─".repeat(126)));
         let cut: Vec<String> = (0..5)
             .map(|i| {
-                let s = format!("    let value_{i} = {}", "compute(cart, coupon, line) + ".repeat(9));
+                let s = format!(
+                    "    let value_{i} = {}",
+                    "compute(cart, coupon, line) + ".repeat(9)
+                );
                 s.chars().take(186).collect()
             })
             .collect();
@@ -1995,7 +2051,10 @@ mod tests {
             "   ▐▛███▜▌   Some Tool v1.0",
             "  ▝▜█████▛▘  a line beside the picture",
             "    ▘▘ ▝▝    ~/some/folder",
-        ].into_iter().map(str::to_owned).collect();
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let deep: Vec<String> = [
             "{",
             "  \"orders\": [",
@@ -2004,8 +2063,13 @@ mod tests {
             "    { \"id\": 1003,   \"total\": 150.75,\"paid\": true  }",
             "  ]",
             "}",
-        ].into_iter().map(str::to_owned).collect();
-        let p1 = "The coupon is taken off once for the whole order and not again for every line of it. ".repeat(3);
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let p1 =
+            "The coupon is taken off once for the whole order and not again for every line of it. "
+                .repeat(3);
         let p2 = "Each line keeps its own discount and the receipt shows both of them below each other. ".repeat(3);
         let mut two = Vec::new();
         for _ in 0..2 {
@@ -2015,8 +2079,15 @@ mod tests {
                 two.push(format!("{a:<90} │ {b:<90}"));
             }
         }
-        let verse: Vec<String> = ["Two words that rhyme", "and then a line", "that ends before", "the edge is near"]
-            .into_iter().map(str::to_owned).collect();
+        let verse: Vec<String> = [
+            "Two words that rhyme",
+            "and then a line",
+            "that ends before",
+            "the edge is near",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let note: Vec<String> = vec![
             "  Note   that this text has  odd   spacing on purpose, and it is long enough that a small screen has to break it somewhere    in the middle.".to_owned(),
         ];

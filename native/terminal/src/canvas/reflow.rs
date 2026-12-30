@@ -93,16 +93,6 @@ impl Content {
         }
     }
 
-    /// The cursor shows wherever it is.
-    fn hold(&mut self, cell: usize) {
-        self.end = self.end.max(cell + 1);
-        let cell = cell as u16;
-        let next = self.words.partition_point(|word| word.1 <= cell);
-        if self.words.get(next).is_none_or(|word| word.0 > cell) {
-            self.words.insert(next, (cell, cell + 1));
-        }
-    }
-
     /// The cell that each row begins with, in a view of this width.
     fn starts(&self, columns: usize) -> impl Iterator<Item = usize> {
         let columns = columns.max(1);
@@ -184,10 +174,10 @@ impl Part {
         } else {
             line.last()
         };
-        let (blank_bg, blank_bg_source) = last.map_or(
-            (background, togle_session::ColorSource::Default),
-            |last| (last.background, last.style.background),
-        );
+        let (blank_bg, blank_bg_source) = last
+            .map_or((background, togle_session::ColorSource::Default), |last| {
+                (last.background, last.style.background)
+            });
         let blank = Cell {
             style: CellStyle {
                 background: blank_bg_source,
@@ -255,54 +245,16 @@ impl Reflow {
         Self::fit_marked(&frame, &TerminalMarks::default(), columns)
     }
 
-    /// Reflow either a whole screen or just the line being edited.
-    pub(super) fn fit_lines<'a>(
-        lines: impl Iterator<Item = &'a [Cell]>,
-        background: Rgb,
-        cursor: Option<(u16, u16)>,
-        columns: usize,
-    ) -> Self {
-        let columns = columns.max(1);
-        let mut view = Self::empty(background);
-        let mut used = 1;
-        for (y, line) in lines.enumerate() {
-            let mut content = Content::of(line, background);
-            let cursor = cursor.filter(|(_, row)| usize::from(*row) == y);
-            let cursor = cursor.map(|(x, _)| usize::from(x));
-            if let Some(x) = cursor {
-                content.hold(x);
-            }
-            for part in content.parts(columns) {
-                if let Some(x) = cursor.and_then(|x| x.checked_sub(part.start)) {
-                    view.frame.cursor = Some((x as u16, view.parts.len() as u16));
-                }
-                let cells = part.cells(line, columns, background);
-                view.frame.rows.push(cells);
-                view.parts.push(part);
-                view.source_rows.push(y as u16);
-            }
-            if content.end != 0 {
-                used = view.parts.len();
-            }
-        }
-        view.frame.rows.truncate(used);
-        view.parts.truncate(used);
-        view.source_rows.truncate(used);
-        view
-    }
-
     /// Remaps wrapped rows and link spans from the source grid onto this reflowed grid.
     pub fn marks(&self, source: &TerminalMarks) -> TerminalMarks {
         if !self.origins.is_empty() {
             let mut marks = TerminalMarks::default();
-            for (ry, (orig_row, &wraps)) in
-                self.origins.iter().zip(&self.wrapped_out).enumerate()
-            {
+            for (ry, (orig_row, &wraps)) in self.origins.iter().zip(&self.wrapped_out).enumerate() {
                 let last_sy = orig_row.iter().rev().find_map(|o| o.map(|(_, sy)| sy));
                 let next_has_same = last_sy.is_some_and(|sy| {
-                    self.origins
-                        .get(ry + 1)
-                        .is_some_and(|next| next.iter().any(|o| matches!(o, Some((_, ny)) if *ny == sy)))
+                    self.origins.get(ry + 1).is_some_and(|next| {
+                        next.iter().any(|o| matches!(o, Some((_, ny)) if *ny == sy))
+                    })
                 });
                 if wraps
                     || (last_sy.is_some_and(|sy| source.wrapped.contains(&sy)) && !next_has_same)
@@ -405,10 +357,10 @@ impl Reflow {
     pub fn row_of_source(&self, source_y: usize) -> Option<usize> {
         if !self.origins.is_empty() {
             let target = source_y as u16;
-            return self
-                .origins
-                .iter()
-                .position(|row| row.iter().any(|o| matches!(o, Some((_, y)) if *y == target)));
+            return self.origins.iter().position(|row| {
+                row.iter()
+                    .any(|o| matches!(o, Some((_, y)) if *y == target))
+            });
         }
         self.source_rows
             .iter()
@@ -456,11 +408,7 @@ impl Reflow {
                 }
             }
             let limit = part.shown.min(row.len());
-            let from = if continued_prev {
-                skip.min(limit)
-            } else {
-                0
-            };
+            let from = if continued_prev { skip.min(limit) } else { 0 };
             text += &row_text(&row[from..limit], |x| marked(from + x));
             before = Some((y, part));
         }
@@ -584,7 +532,9 @@ mod tests {
             assert_eq!(border_cols(line), first_cols, "{rendered:?}");
         }
         let joined = rendered.join(" ");
-        for word in ["Name", "State", "Folder", "Checkout", "page", "Working", "shop"] {
+        for word in [
+            "Name", "State", "Folder", "Checkout", "page", "Working", "shop",
+        ] {
             assert!(joined.contains(word), "missing {word} in {rendered:?}");
         }
     }

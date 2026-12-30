@@ -253,10 +253,13 @@ fn hermes(lines: &[String]) -> Option<Shown> {
 /// ┃
 /// 1/5:select  │  Tab:next option  │  e:edit pattern  │  Ctrl+c:cancel  │  Esc:scrollback
 fn grok(lines: &[String]) -> Option<Shown> {
-    let foot = lines.iter().rposition(|line| {
-        line.contains(":select") && line.contains("Tab:next option")
-    })?;
-    let trailing = lines[foot + 1..].iter().filter(|l| !l.trim().is_empty()).count();
+    let foot = lines
+        .iter()
+        .rposition(|line| line.contains(":select") && line.contains("Tab:next option"))?;
+    let trailing = lines[foot + 1..]
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .count();
     if trailing > 2 {
         return None;
     }
@@ -341,8 +344,13 @@ fn grok(lines: &[String]) -> Option<Shown> {
 ///
 ///   ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
 fn agy(lines: &[String]) -> Option<Shown> {
-    let foot = lines.iter().rposition(|line| line.contains("↑/↓ Navigate"))?;
-    let trailing = lines[foot + 1..].iter().filter(|l| !l.trim().is_empty()).count();
+    let foot = lines
+        .iter()
+        .rposition(|line| line.contains("↑/↓ Navigate"))?;
+    let trailing = lines[foot + 1..]
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .count();
     if trailing > 2 {
         return None;
     }
@@ -578,7 +586,10 @@ mod tests {
         assert_eq!((shown.allow, shown.deny), (b'3', b'4'));
         let (path, details) = shown.request.unwrap();
         assert_eq!(path, "/private/tmp/togle-prompt-probe/sample.txt");
-        assert_eq!(details.files, vec!["/private/tmp/togle-prompt-probe/sample.txt"]);
+        assert_eq!(
+            details.files,
+            vec!["/private/tmp/togle-prompt-probe/sample.txt"]
+        );
     }
 
     #[test]
@@ -612,7 +623,10 @@ esc to cancel                                         accept-edits · Gemini Hel
         assert!(details.danger.is_some());
 
         // Missing request header leaves no card so YOLO cannot approve blindly.
-        let truncated = text.replace("Requesting permission for:\n   python3 -c \"print(999)\"\n", "");
+        let truncated = text.replace(
+            "Requesting permission for:\n   python3 -c \"print(999)\"\n",
+            "",
+        );
         let shown = read(&frame(&truncated), Provider::Antigravity).unwrap();
         assert_eq!(shown.request, None);
     }

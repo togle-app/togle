@@ -174,7 +174,12 @@ mod tests {
         assert!(host.sessions.contains_key(&299) && !host.sessions.contains_key(&2));
 
         // One that a window shows stays, and one with an open pane as well.
-        host.sessions.get(&299).unwrap().entry.hold().add_local_viewer(7);
+        host.sessions
+            .get(&299)
+            .unwrap()
+            .entry
+            .hold()
+            .add_local_viewer(7);
         for id in 1_000..1_100 {
             host.forget_ended();
             let mut session = session(id, false);

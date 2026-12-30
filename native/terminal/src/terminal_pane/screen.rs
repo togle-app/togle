@@ -797,6 +797,7 @@ impl Screen {
         rests
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn grid(
         &mut self,
         ui: &mut Ui,
@@ -881,7 +882,6 @@ impl Screen {
             })
             .inner
         };
-        drop(grid);
         drop(shown);
         if let Some(link) = link {
             if look.away && answers_there(&link) {
@@ -1085,7 +1085,9 @@ impl Screen {
                 let own = self.wheel(look);
                 for (wheel, rows) in [(Wheel::History, turned.saved), (own, turned.rows)] {
                     let steps = self.turning.rows(wheel, rows);
-                    let rest = self.viewport.vertical(steps, look.back, !wheel.is_history());
+                    let rest = self
+                        .viewport
+                        .vertical(steps, look.back, !wheel.is_history());
                     if rest != steps {
                         ui.ctx().request_repaint();
                     }
@@ -1189,12 +1191,8 @@ impl Screen {
         let history = look.above.unwrap_or_default().min(HISTORY.into()) as u32;
         let view = &mut self.viewport;
         let rows = self.frame.as_ref().map_or(&[][..], |frame| &frame.rows);
-        let (disp_cols, disp_rows) = displayed_dims.unwrap_or_else(|| {
-            (
-                rows.first().map_or(0, Vec::len) as u32,
-                rows.len() as u32,
-            )
-        });
+        let (disp_cols, disp_rows) = displayed_dims
+            .unwrap_or_else(|| (rows.first().map_or(0, Vec::len) as u32, rows.len() as u32));
         let (count, above, mut back, grip, id, label) = if across {
             (
                 disp_cols,
@@ -1661,6 +1659,7 @@ fn answers_there(link: &str) -> bool {
 }
 
 /// Stands over the last rows of a screen that looks back.
+#[cfg(windows)]
 pub(crate) fn latest(ui: &mut Ui, pane: Rect, id: Id) -> bool {
     latest_above(ui, pane, id, 0.)
 }
@@ -2411,7 +2410,10 @@ mod tests {
         pc.screen.jump_to_latest();
         pc.frame(&pc_look, vec![]);
         let cell = vec2(8., 15.);
-        let reflow = canvas::Reflow::fit(pc.screen.frame.as_ref().unwrap(), pc.screen.displayed.as_ref().unwrap().0);
+        let reflow = canvas::Reflow::fit(
+            pc.screen.frame.as_ref().unwrap(),
+            pc.screen.displayed.as_ref().unwrap().0,
+        );
         let (rx, ry) = reflow.cell_of(195, 51).unwrap();
         let shown = pc.frame(&pc_look, vec![]).response;
         let at = shown.rect.min + vec2(f32::from(rx) + 0.5, f32::from(ry) + 0.5) * cell;
@@ -3820,12 +3822,7 @@ mod tests {
         };
         let rule = "─".repeat(80);
         let mut lines: Vec<String> = (0..20).map(|i| format!("line {i}")).collect();
-        lines.extend([
-            rule.clone(),
-            "> multi".into(),
-            rule,
-            "esc to cancel".into(),
-        ]);
+        lines.extend([rule.clone(), "> multi".into(), rule, "esc to cancel".into()]);
         let frame = Frame {
             rows: lines
                 .iter()

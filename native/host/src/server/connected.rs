@@ -254,7 +254,12 @@ impl Host {
             let agent_usage = self
                 .reach_setup
                 .access
-                .project(book, pass, &folder, togle_session::WorkspaceView::AgentUsage)
+                .project(
+                    book,
+                    pass,
+                    &folder,
+                    togle_session::WorkspaceView::AgentUsage,
+                )
                 .unwrap_or(false);
             let over = self.device_terminals.over(&peer, input);
             notes.extend(

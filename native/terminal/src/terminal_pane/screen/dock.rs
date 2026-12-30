@@ -140,16 +140,11 @@ pub(super) fn detect(frame: &Frame) -> Option<usize> {
     }
 
     // Pattern 2: Hermes single status rule directly above the prompt row.
-    for above in (last.saturating_sub(6)..last).rev() {
-        if is_hermes_status_rule(&frame.rows[above])
+    (last.saturating_sub(6)..last).rev().find(|&above| {
+        is_hermes_status_rule(&frame.rows[above])
             && is_prompt_row(&frame.rows[above + 1])
             && fits_guard(above)
-        {
-            return Some(above);
-        }
-    }
-
-    None
+    })
 }
 
 impl Dock {
@@ -200,6 +195,7 @@ impl Dock {
         self.marks = TerminalMarks::default();
     }
 
+    #[cfg(test)]
     pub(super) fn height(&self) -> usize {
         self.rows.len()
     }
@@ -245,14 +241,14 @@ impl Dock {
                 .collect(),
         };
         let shift = dock_start as u16;
-        out_marks.links.extend(self.marks.links.iter().map(|link| {
-            TerminalLink {
+        out_marks
+            .links
+            .extend(self.marks.links.iter().map(|link| TerminalLink {
                 row: link.row + shift,
                 from: link.from,
                 to: link.to,
                 url: link.url.clone(),
-            }
-        }));
+            }));
         out_marks
             .wrapped
             .extend(self.marks.wrapped.iter().map(|row| row + shift));
@@ -433,16 +429,8 @@ mod tests {
 
         let history = make_frame(
             &[
-                "hist 0",
-                "hist 1",
-                "hist 2",
-                "hist 3",
-                "hist 4",
-                "hist 5",
-                "hist 6",
-                "hist 7",
-                "hist 8",
-                "hist 9",
+                "hist 0", "hist 1", "hist 2", "hist 3", "hist 4", "hist 5", "hist 6", "hist 7",
+                "hist 8", "hist 9",
             ],
             40,
         );
@@ -468,7 +456,10 @@ mod tests {
         assert_eq!(start, 6);
         assert_eq!(out.cursor, None);
         let text_of = |row: usize| -> String {
-            out.rows[row].iter().map(|c| c.text.as_str()).collect::<String>()
+            out.rows[row]
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<String>()
         };
         assert!(text_of(5).starts_with("hist 5"));
         assert!(text_of(6).starts_with("────"));

@@ -149,11 +149,13 @@ impl Monitor {
             if signal.structured {
                 self.structured = true;
                 self.turn.status = signal.status;
-                self.turn.in_turn = matches!(signal.status, AgentStatus::Working | AgentStatus::Waiting);
+                self.turn.in_turn =
+                    matches!(signal.status, AgentStatus::Working | AgentStatus::Waiting);
                 self.turn.submitted = None;
             } else if !self.structured {
                 self.turn.status = signal.status;
-                self.turn.in_turn = matches!(signal.status, AgentStatus::Working | AgentStatus::Waiting);
+                self.turn.in_turn =
+                    matches!(signal.status, AgentStatus::Working | AgentStatus::Waiting);
                 self.turn.submitted = None;
             }
         }

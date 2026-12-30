@@ -183,7 +183,7 @@ impl Page {
             helps: false,
             history,
             yolo: None,
-        usage: None,
+            usage: None,
             offer: Some(offer),
             agent_status: None,
         }));
@@ -203,7 +203,7 @@ impl Page {
             helps: false,
             history: 0,
             yolo: None,
-        usage: None,
+            usage: None,
             offer: Some(offer(&["a", "b"])),
             agent_status: None,
         }));
@@ -229,7 +229,7 @@ impl Page {
             helps: false,
             history: 0,
             yolo: None,
-        usage: None,
+            usage: None,
             offer: self.page.offer.clone(),
             agent_status: None,
         });
@@ -1153,7 +1153,7 @@ fn a_burst_stays_in_the_mobile_prompt_as_the_host_draws_one_letter_at_a_time() {
             helps: false,
             history: 0,
             yolo: None,
-        usage: None,
+            usage: None,
             offer: Some(offer(&["a", "b"])),
             agent_status: None,
         };

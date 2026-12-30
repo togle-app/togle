@@ -15,7 +15,9 @@ use anyhow::Result;
 use eframe::egui::{self, Rect, Ui, vec2};
 pub(crate) use live::{Live, Order, connection_lost, host_changing};
 use preview::Preview;
-pub(crate) use screen::{Files, Look, Screen, bar, latest, latest_above};
+#[cfg(windows)]
+pub(crate) use screen::latest;
+pub(crate) use screen::{Files, Look, Screen, bar, latest_above};
 use std::path::Path;
 use togle_native_terminal::{
     Frame, Terminal, canvas,

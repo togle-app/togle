@@ -615,7 +615,11 @@ fn grok(file: &Path, tools: &[&str]) -> Result<Vec<String>> {
                     Some(listed) => {
                         let listed = listed.as_array().context(UNREADABLE)?.iter();
                         let listed = listed.map(|tool| tool.as_str().map(str::to_owned));
-                        Some(listed.collect::<Option<BTreeSet<_>>>().context(UNREADABLE)?)
+                        Some(
+                            listed
+                                .collect::<Option<BTreeSet<_>>>()
+                                .context(UNREADABLE)?,
+                        )
                     }
                 };
                 servers.insert(name.to_owned(), own);

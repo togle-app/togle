@@ -1357,18 +1357,26 @@ mod tests {
         for provider in [Provider::Antigravity, Provider::Grok] {
             archive.session.cli.as_mut().unwrap().provider = provider;
             let mut evidence = Evidence::starting(0);
-            evidence.look(&archive, Some((togle_session::AgentStatus::Working, true, 1)));
+            evidence.look(
+                &archive,
+                Some((togle_session::AgentStatus::Working, true, 1)),
+            );
             assert!(evidence.works());
             assert_eq!(evidence.report(None).map(|r| r.event), Some(Event::Work));
             evidence.age(LOOK);
-            evidence.look(&archive, Some((togle_session::AgentStatus::Waiting, true, 2)));
+            evidence.look(
+                &archive,
+                Some((togle_session::AgentStatus::Waiting, true, 2)),
+            );
             assert_eq!(evidence.said, Some(Said::Asks));
             assert_eq!(
-                evidence.report(Some(Report {
-                    event: Event::Work,
-                    at: 0,
-                    position: 1,
-                })).map(|r| r.event),
+                evidence
+                    .report(Some(Report {
+                        event: Event::Work,
+                        at: 0,
+                        position: 1,
+                    }))
+                    .map(|r| r.event),
                 Some(Event::Question(None))
             );
             evidence.age(LOOK);
@@ -1377,7 +1385,10 @@ mod tests {
             assert_eq!(evidence.report(None).map(|r| r.event), Some(Event::Answer));
             // Unstructured title hint sets `said` without overriding `osc_report`.
             evidence.age(LOOK);
-            evidence.look(&archive, Some((togle_session::AgentStatus::Working, false, 4)));
+            evidence.look(
+                &archive,
+                Some((togle_session::AgentStatus::Working, false, 4)),
+            );
             assert!(evidence.works());
             assert_eq!(evidence.osc_report, None);
         }

@@ -44,28 +44,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup component add rustfmt clippy
-      - run: cargo fmt --all --check
-      - run: cargo clippy --locked --workspace --all-targets --features togle-native-terminal/window -- -D warnings
-      - run: cargo test --locked --workspace --features togle-native-terminal/window
-      - run: node tests/legacy-claude.cjs
+      # A failed test is named on the page of the run. The full log needs a sign-in.
+      - run: node tests/show-failure.mjs cargo fmt --all --check
+      - run: node tests/show-failure.mjs cargo clippy --locked --workspace --all-targets --features togle-native-terminal/window -- -D warnings
+      - run: node tests/show-failure.mjs cargo test --locked --workspace --features togle-native-terminal/window
+      - run: node tests/show-failure.mjs node tests/legacy-claude.cjs
       - if: runner.os != 'macOS'
-        run: node --test tests/legacy-geni.test.mjs
-      - run: cargo test --locked -p togle-native-host release::tests::verifies_a_compatible_signed_update_and_rejects_changes -- --ignored --exact
+        run: node tests/show-failure.mjs node --test tests/legacy-geni.test.mjs
+      - run: node tests/show-failure.mjs cargo test --locked -p togle-native-host release::tests::verifies_a_compatible_signed_update_and_rejects_changes -- --ignored --exact
       - if: runner.os == 'Windows'
-        run: node --test ../test/install-scripts.test.mjs
+        run: node tests/show-failure.mjs node --test ../test/install-scripts.test.mjs
       - if: runner.os == 'Linux'
         name: Install headers for desktop voice
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libpulse-dev
       - name: Check Studio control and meeting capture without a microphone
-        run: cargo test --locked -p togle-native-host --features voice --lib -- voice::studio::tests voice::capture::tests
+        run: node tests/show-failure.mjs cargo test --locked -p togle-native-host --features voice --lib -- voice::studio::tests voice::capture::tests
       - if: runner.os == 'Windows'
-        run: cargo test --locked -p togle-native-host --features voice voice::tests
+        run: node tests/show-failure.mjs cargo test --locked -p togle-native-host --features voice voice::tests
       - if: runner.os == 'Linux'
         run: |
-          cargo test --locked -p togle-native-host --features reach-setup,voice-transcription paired_captions::tests
-          cargo test --locked -p togle-native-host --features reach-setup,voice-transcription --test session headless_geni_key_stays_sealed_across_restart
+          node tests/show-failure.mjs cargo test --locked -p togle-native-host --features reach-setup,voice-transcription paired_captions::tests
+          node tests/show-failure.mjs cargo test --locked -p togle-native-host --features reach-setup,voice-transcription --test session headless_geni_key_stays_sealed_across_restart
       - if: runner.os == 'macOS'
         run: |
           rustup target add aarch64-apple-ios-sim aarch64-apple-ios
@@ -102,7 +103,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends curl openssl xz-utils xauth xdotool xvfb \
             libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Check generated installers and icons
-        run: node --test test/install-scripts.test.mjs test/native-icons.test.mjs
+        run: node --test test/install-scripts.test.mjs test/native-icons.test.mjs test/show-failure.test.mjs
       - name: Check Native Dev launchers
         run: node --test test/dev-*.test.mjs
       - name: Build pinned Ghostty library
@@ -112,7 +113,7 @@ jobs:
       - name: Rehearse signed installation, upgrade and rollback
         run: |
           fixtures="$RUNNER_TEMP/togle-linux-desktop"
-          xvfb-run -a -s '-screen 0 1280x900x24' python3 native/tests/linux-desktop-release.py \
+          node native/tests/show-failure.mjs xvfb-run -a -s '-screen 0 1280x900x24' python3 native/tests/linux-desktop-release.py \
             "$fixtures/previous/target/debug/togle-native-host" \
             "$fixtures/previous/target/debug/togle-native-terminal" \
             "$RUNNER_TEMP/togle-ghostty/install/lib/libghostty-vt.so" \
@@ -129,7 +130,7 @@ jobs:
           done
           systemctl --user list-units --no-pager >/dev/null
           fixtures="$RUNNER_TEMP/togle-linux-desktop"
-          python3 native/tests/linux-headless-release.py \
+          node native/tests/show-failure.mjs python3 native/tests/linux-headless-release.py \
             "$fixtures/previous/target/debug/togle-native-host" \
             "$fixtures/candidate/target/debug/togle-native-host" \
             "$RUNNER_TEMP/togle-ghostty/install/lib/libghostty-vt.so" \
