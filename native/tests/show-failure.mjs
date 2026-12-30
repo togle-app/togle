@@ -9,19 +9,26 @@ const NOTE = 3900
 const NOTES = 9
 /** The end of a long output is enough to say why it stopped. */
 const KEEP = 4_000_000
-const ONE_TEST = 1500
+const FIRST = 500
+const LAST = 1500
+
+/** A test can say a lot before it fails, and the reason stands at the end. */
+function short(words) {
+  const text = words.trim()
+  return text.length <= FIRST + LAST ? text : `${text.slice(0, FIRST)}\n[…]\n${text.slice(-LAST)}`
+}
 
 /** Tests of Rust, compiler errors, or else the last lines. */
 export function reason(output) {
   const text = output.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/\r\n/g, '\n')
   const said = [...text.matchAll(/^---- (.+?) (?:stdout|stderr) ----\n([\s\S]*?)(?=^---- .+ ----$|^failures:$|(?![\s\S]))/gm)]
-    .map(([, name, words]) => `${name}\n${words.trim().slice(0, ONE_TEST)}`)
+    .map(([, name, words]) => `${name}\n${short(words)}`)
   // A test that ends its whole program leaves no list.
   const names = [...text.matchAll(/^test (.+) \.\.\. FAILED$/gm)].map(([, name]) => name)
     .filter(name => !said.some(words => words.startsWith(`${name}\n`)))
   const errors = said.length + names.length
     ? []
-    : [...text.matchAll(/^error(?:\[E\d+\])?: [\s\S]*?(?=\n\n|(?![\s\S]))/gm)].map(([words]) => words.trim().slice(0, ONE_TEST))
+    : [...text.matchAll(/^error(?:\[E\d+\])?: [\s\S]*?(?=\n\n|(?![\s\S]))/gm)].map(([words]) => short(words))
   const parts = [...said, ...names, ...errors]
   return parts.length ? parts.join('\n\n') : text.trim().split('\n').slice(-40).join('\n')
 }

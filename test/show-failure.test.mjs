@@ -41,6 +41,13 @@ test('every failed test comes with its reason and nothing else', () => {
   assert.equal(reason(CARGO.replace(/\n/g, '\r\n')), reason(CARGO))
 })
 
+test('a long story keeps its start and above all its end', () => {
+  const story = `---- long stdout ----\nfirst words\n${'noise\n'.repeat(2000)}the real reason\n\nfailures:\n    long\n`
+  const said = reason(story)
+  assert.ok(said.startsWith('long\nfirst words') && said.endsWith('the real reason') && said.includes('[…]'))
+  assert.ok(said.length < 2100)
+})
+
 test('a program that a test ended, an error of the compiler and any other command say something too', () => {
   assert.equal(reason('running 1 test\ntest four ... FAILED\nerror: test failed, to rerun pass `--lib`\n'), 'four')
   assert.equal(reason('Compiling a\nerror[E0382]: borrow of moved value\n  --> src/a.rs:1:2\n\nerror: could not compile `a`\n'),
