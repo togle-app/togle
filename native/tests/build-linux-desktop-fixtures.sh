@@ -25,6 +25,9 @@ build_fixture() {
     cp "$output/signing/togle-release.pub" "$destination/$key"
     (
         cd "$destination/native"
+        # The installer takes a window of up to 512 MB. Without optimization
+        # the names of all functions alone can take as much.
+        export CARGO_PROFILE_DEV_STRIP=symbols
         cargo build --locked --target-dir "$destination/target" \
             -p togle-native-host -p togle-native-terminal --features togle-native-terminal/window
     )
