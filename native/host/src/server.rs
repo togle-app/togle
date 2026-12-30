@@ -1801,7 +1801,9 @@ impl Host {
                 }
                 let state = self.session(session)?;
                 let send = |bytes| state.process.send(bytes);
-                state.entry.hold().send(client, sequence, bytes, send)
+                let mut hold = state.entry.hold();
+                state.process.types_on(hold.local_grid(client, None));
+                hold.send(client, sequence, bytes, send)
             }
             Action::Resize {
                 session,

@@ -749,6 +749,37 @@ fn a_status_request_returns_before_the_renderer_and_publishes_without_another_po
     assert_eq!(monitor.turn.status, Waiting);
 }
 
+/// The program draws for another device, and just then its work ends.
+#[test]
+fn an_agent_that_is_done_during_a_turn_is_heard() {
+    let transcript = Mutex::new(Transcript {
+        monitor: Some(Monitor::new("agy", false)),
+        ..Transcript::default()
+    });
+    let input = Mutex::new(crate::renderer::TurnInput::new());
+    let says = |words: &str| Transcript::output(&transcript, Some(&input), words.as_bytes(), None);
+    let state = || {
+        let output = transcript.lock().unwrap();
+        let reported = output.osc_signal.unwrap().0.status;
+        (output.monitor.as_ref().unwrap().turn.status, reported)
+    };
+    says("\x1b]7501;state=working\x07");
+    assert_eq!(state(), (Working, Working));
+    let revision = transcript.lock().unwrap().revision;
+    (input
+        .lock()
+        .unwrap()
+        .try_begin_turn(Instant::now(), Duration::ZERO))
+    .unwrap();
+    // The words can come in two parts.
+    says("for the phone\x1b]7501;st");
+    says("ate=done\x07");
+    assert_eq!(state(), (Ready, Ready));
+    let output = transcript.lock().unwrap();
+    assert_eq!(output.revision, revision);
+    assert!(!output.bytes.iter().any(|byte| *byte == b'p'));
+}
+
 #[test]
 fn a_busy_transcript_never_blocks_the_renderer_or_accepts_stale_evidence() {
     for change in ["none", "redraw", "typing", "exit", "report"] {

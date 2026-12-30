@@ -2,7 +2,9 @@
 //! by the program itself, into a transient spare terminal, without disturbing
 //! the main terminal or delivering keys at a non-main size.
 
-use super::{ChangeNotify, Gate, Picture, Render, filled_rows};
+mod live;
+
+use super::{ChangeNotify, Gate, Picture, Render, filled_rows, looks_same};
 use crate::shell;
 use anyhow::Result;
 use std::collections::{BTreeMap, VecDeque};
@@ -23,6 +25,10 @@ const MAX_DEFERRED_KEYS: usize = 128;
 const DEFAULT_SILENT: Duration = Duration::from_millis(1000);
 const DEFAULT_UNTYPED: Duration = Duration::from_millis(1500);
 const DRAW_QUIET: Duration = Duration::from_millis(30);
+/// The same for a live picture that is as full as the last one.
+const DRAW_LIVE_QUIET: Duration = Duration::from_millis(5);
+/// If the program does not mark its end, the last rows get this long to come.
+const DRAW_LIVE_LEAST: Duration = Duration::from_millis(15);
 /// The same for a program that draws in two steps, such as Agy.
 const DRAW_STEPS_QUIET: Duration = Duration::from_millis(90);
 /// So many bytes for the size before are more than a small change.
@@ -33,8 +39,13 @@ const DRAW_UNMARKED_WAIT: Duration = Duration::from_millis(400);
 /// A program that clears the screen for each drawing does so this soon.
 const DRAW_CLEAR_WAIT: Duration = Duration::from_millis(400);
 const DRAW_OPEN_WAIT: Duration = Duration::from_millis(100);
-const DRAW_MAX_MS: u64 = 1500;
-const DRAW_PLAIN_MS: u64 = 400;
+const DRAW_MAX: Duration = Duration::from_millis(1500);
+/// A program begins its drawing so soon, or it draws nothing for a new size.
+const DRAW_PLAIN: Duration = Duration::from_millis(400);
+/// It can miss a size. Then it sees the same one once more.
+const DRAW_AGAIN: Duration = Duration::from_millis(100);
+/// While keys wait, nobody waits longer than this for it to begin.
+const DRAW_HURRY: Duration = Duration::from_millis(150);
 const DRAW_MIN_FILL_MS: u64 = 1200;
 const WHEEL_MAX_WAIT_MS: u64 = 400;
 const WHEEL_BUSY_MS: u64 = 120;
@@ -91,6 +102,8 @@ pub(crate) struct TurnStats {
     pub rounds: usize,
     /// Turns only for someone who begins to read.
     pub read: usize,
+    /// Turns only for the live pictures, while the program goes on.
+    pub live: usize,
     pub main_touched: usize,
     pub notches: usize,
     pub muted: bool,
@@ -115,7 +128,10 @@ pub(crate) struct DeviceDrawing {
     /// Whoever reads in `tall` says this number, and so stays in it.
     pub id: u64,
     pub revision: u64,
+    /// What the main screen showed when the live picture was drawn, and when
+    /// `tall` was.
     pub main_revision: u64,
+    pub tall_revision: u64,
     pub live_frame: Arc<Frame>,
     pub live_view: ScreenView,
     pub tall: Arc<TallDrawing>,
@@ -125,7 +141,8 @@ pub(crate) struct DeviceDrawing {
     pub above: Option<usize>,
     /// The program may hide something above, see `Turns::hidden`.
     more: bool,
-    made: Instant,
+    /// When `tall` was drawn. None if nobody asked for it yet.
+    made: Option<Instant>,
 }
 
 impl DeviceDrawing {
@@ -237,6 +254,9 @@ pub(crate) struct TurnInput {
     refill: Option<PtyInput>,
     disconnected: bool,
     last_typed: Instant,
+    /// The size of the device that the last keys came from. None for the main
+    /// screen.
+    typist: Option<(u16, u16)>,
     chat_writing: bool,
     /// Someone turned the wheel up in the program itself.
     went_up: bool,
@@ -259,6 +279,7 @@ impl TurnInput {
             refill: None,
             disconnected: false,
             last_typed: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
+            typist: None,
             chat_writing: false,
             went_up: false,
         }
@@ -274,6 +295,11 @@ impl TurnInput {
 
     pub(crate) fn last_typed(&self) -> Instant {
         self.last_typed
+    }
+
+    /// The next keys come from a device of this size.
+    pub(crate) fn types_on(&mut self, size: Option<(u16, u16)>) {
+        self.typist = size;
     }
 
     pub(crate) fn keys_pending(&self) -> bool {
@@ -435,6 +461,31 @@ fn goes_on(before: &Frame, now: &Frame) -> bool {
     let same = |up| rows(up).filter(|(a, b)| a.is_some() && a == b).count();
     let filled = now.iter().flatten().count();
     (0..before.len()).any(|up| same(up) >= filled.min(3))
+}
+
+/// Most rows are higher or lower than before, and the cursor went along with
+/// its own row, as in an editor that scrolled. New output does not do that: the
+/// cursor stays with the input then.
+fn scrolled(before: &Frame, now: &Frame) -> bool {
+    let (Some((_, from)), Some((_, to))) = (before.cursor, now.cursor) else {
+        return false;
+    };
+    let (from, to) = (usize::from(from), usize::from(to));
+    let (before, now) = (all_words(&before.rows), all_words(&now.rows));
+    if from == to || before.get(from) != now.get(to) {
+        return false;
+    }
+    let same = |one: &[Option<u64>], two: &[Option<u64>]| {
+        let rows = one.iter().zip(two);
+        rows.filter(|(a, b)| a.is_some() && a == b).count()
+    };
+    let by = from.abs_diff(to);
+    let along = if from > to {
+        same(&before[by..], &now)
+    } else {
+        same(&before, &now[by..])
+    };
+    along >= same(&before, &now) + 3
 }
 
 fn row_is_empty(row: &[Cell]) -> bool {
@@ -843,11 +894,20 @@ fn takes_clicks(wheel: Wheel) -> bool {
     matches!(wheel, Wheel::Mouse | Wheel::MouseBytes)
 }
 
-/// Nothing changed on the main screen since this drawing.
+/// The main screen still shows what it did then.
+fn is_now(revision: u64, ctx: &TurnContext<'_>) -> bool {
+    revision == *ctx.revision
+        || (ctx.live.0.as_ref()).is_some_and(|now| (now.since..=now.revision).contains(&revision))
+}
+
+/// Nothing changed on the main screen since this live picture.
 fn is_new(drawing: &DeviceDrawing, ctx: &TurnContext<'_>) -> bool {
-    drawing.main_revision == *ctx.revision
-        || (ctx.live.0.as_ref())
-            .is_some_and(|now| (now.since..=now.revision).contains(&drawing.main_revision))
+    is_now(drawing.main_revision, ctx)
+}
+
+/// Nothing changed there since the drawing with the rows further up.
+fn is_all_new(drawing: &DeviceDrawing, ctx: &TurnContext<'_>) -> bool {
+    is_now(drawing.tall_revision, ctx)
 }
 
 pub(crate) struct Turns {
@@ -875,6 +935,9 @@ pub(crate) struct Turns {
     /// The wheel moved something in this program that stays moved. It never
     /// turns there again.
     hands_off: bool,
+    /// How often it stood somewhere else after a turn. An editor has to scroll
+    /// on a small screen, and it does not scroll back.
+    displaced: u32,
     /// It hides older rows on a tall screen. None until someone looked.
     hides: Option<bool>,
     /// It filled the screen when it was asked last.
@@ -899,6 +962,10 @@ pub(crate) struct Turns {
     stray: usize,
     /// The host only learned in this turn that it draws in two steps.
     unsure: bool,
+    /// It can still draw for this size later, or once more. `owed` says so of
+    /// the size before.
+    owes: bool,
+    owed: bool,
     /// The last command went to the first row.
     homed: bool,
     /// The spare screen has no words yet.
@@ -935,6 +1002,7 @@ pub(crate) struct Turns {
     ignored: u32,
     /// So many turns in a row had no other cause than the one before.
     restless: u32,
+    live: live::Live,
 }
 
 impl Turns {
@@ -959,6 +1027,7 @@ impl Turns {
             not_before: None,
             ignored: 0,
             restless: 0,
+            live: live::Live::new(),
             engine,
             raw,
             spare: None,
@@ -976,6 +1045,7 @@ impl Turns {
             last_tall_filled: BTreeMap::new(),
             begins: BTreeMap::new(),
             hands_off: false,
+            displaced: 0,
             hides: None,
             filled: false,
             turned: false,
@@ -989,6 +1059,8 @@ impl Turns {
             steps: false,
             stray: 0,
             unsure: false,
+            owes: false,
+            owed: false,
             homed: false,
             empty: true,
             asked_at: Instant::now(),
@@ -1016,7 +1088,9 @@ impl Turns {
         self.has_output = true;
         self.last_output = now;
         self.goes_on |= self.last_turn.is_some_and(|last| now > last + ANSWERS);
+        self.live.wrote(now);
         self.raw.write(bytes);
+        self.check_the_program();
         let replies = self.raw.take_replies();
         if !replies.is_empty() {
             let _ = input.try_send(replies);
@@ -1079,6 +1153,7 @@ impl Turns {
             // Someone who looks with a new size does not wait for a rest.
             self.not_before = None;
             self.new_size = true;
+            self.live.wrote(Instant::now());
         }
         // Someone alone scrolls in the program itself, as in any terminal.
         self.view_changed |= self.other_sizes.is_empty() != sizes.is_empty();
@@ -1109,16 +1184,20 @@ impl Turns {
         if ctx.gate.holding() || !std::mem::take(&mut self.view_changed) {
             return;
         }
-        let new = self.drawings.iter().filter(|(_, own)| is_new(own, ctx));
-        let new: Vec<_> = new.map(|(size, _)| *size).collect();
+        let mut new = Vec::new();
+        for own in self.drawings.values_mut() {
+            for revision in [&mut own.main_revision, &mut own.tall_revision] {
+                if is_now(*revision, ctx) {
+                    new.push(revision);
+                }
+            }
+        }
         *ctx.next_rev = ctx.next_rev.wrapping_add(1);
         *ctx.revision = *ctx.next_rev;
         ctx.live.0 = None;
         let _ = ctx.live.current(ctx.main, *ctx.revision);
-        for size in new {
-            if let Some(own) = self.drawings.get_mut(&size) {
-                own.main_revision = *ctx.revision;
-            }
+        for revision in new {
+            *revision = *ctx.revision;
         }
         Gate::notify(ctx.on_change);
     }
@@ -1127,28 +1206,50 @@ impl Turns {
         self.raw.full_screen().unwrap_or(false)
     }
 
+    /// Another program has the terminal now. Nothing that is known about the
+    /// last one counts.
+    fn check_the_program(&mut self) {
+        if self.filled == self.fills_the_screen() {
+            return;
+        }
+        self.filled = !self.filled;
+        (self.hands_off, self.hides, self.always_fits) = (false, None, false);
+        (self.clears, self.answered, self.steps) = (false, false, false);
+        self.displaced = 0;
+        self.drawings.clear();
+    }
+
     /// The program is one that draws again for each size.
     fn draws(&self) -> bool {
         self.saw_sync_output || self.answered || self.fills_the_screen()
     }
 
-    /// It can draw at any time for someone who begins to read. No line leaves
-    /// the screen of a program that fills it, so none can come twice.
+    /// It can draw at any time. No line leaves the screen of a program that
+    /// fills it, so none can come twice.
     fn can_draw_now(&self) -> bool {
         self.pty_resize.is_some()
             && self.has_output
             && self.fills_the_screen()
+            && !self.keeps_its_size()
             && self.mute != Some(self.current_state())
+    }
+
+    /// Another size does harm to this program, so it gets none any more. One
+    /// that takes the wheel can come back by itself, and has a second chance.
+    fn keeps_its_size(&self) -> bool {
+        let wheel = matches!(self.raw.wheel(), Ok(Wheel::Mouse));
+        self.displaced > u32::from(wheel)
     }
 
     /// Whether someone begins to read although the program went on since its
     /// last drawing for them.
     fn wants_new(&self, want: &Want, ctx: &TurnContext<'_>) -> bool {
         let own = self.drawings.get(&want.size.unwrap_or(self.main_size));
+        let old = |own: &DeviceDrawing| own.made.is_none_or(|made| made.elapsed() >= NEW_FOR);
         want.viewer
             && want.drawing == Some(NEW_DRAWING)
             && self.can_draw_now()
-            && own.is_none_or(|own| own.more || own.made.elapsed() >= NEW_FOR && !is_new(own, ctx))
+            && own.is_none_or(|own| own.more || old(own) && !is_all_new(own, ctx))
     }
 
     /// `held` says that the main screen is not ready for a look right now.
@@ -1208,7 +1309,7 @@ impl Turns {
         let named = known.rfind(|own| want.drawing == Some(own.id));
         let named = named.cloned().or_else(|| {
             let own = (self.drawings).get(&want.size.unwrap_or(self.main_size))?;
-            (self.fills_the_screen() || is_new(own, ctx)).then(|| own.clone())
+            (self.fills_the_screen() || is_all_new(own, ctx)).then(|| own.clone())
         });
         let own = named.filter(|own| own.above.is_some_and(|rows| rows > 0))?;
         self.read.retain(|(_, old)| old.id != own.id);
@@ -1231,7 +1332,7 @@ impl Turns {
             want.viewer && *size != self.main_size && want.drawing != Some(SHARED_LINES)
         });
         let own = own.and_then(|size| self.drawings.get(&size));
-        if let Some(own) = own.filter(|own| is_new(own, ctx)) {
+        if let Some(own) = own.filter(|own| is_new(own, ctx) || self.keeps(own)) {
             let same = want.seen == Some(own.revision);
             return Ok(super::Snapshot {
                 live: (!same).then(|| Arc::clone(&own.live_frame)),
@@ -1283,7 +1384,7 @@ impl Turns {
             return snapshot;
         }
         let own = self.drawings.get(&size);
-        let new = own.is_some_and(|own| is_new(own, ctx));
+        let new = own.is_some_and(|own| is_all_new(own, ctx));
         let screen = &mut snapshot.screen;
         if !fills && (!new || want.drawing == Some(SHARED_LINES)) {
             // While it works, a device shows the main screen and its lines.
@@ -1344,12 +1445,15 @@ impl Turns {
         if self.pty_resize.is_none() || self.other_sizes.is_empty() || !self.has_output {
             return false;
         }
+        if self.keeps_its_size() {
+            return false;
+        }
         if self.mute == Some(self.current_state()) {
             return false;
         }
         self.sizes().iter().any(|size| {
             let own = self.drawings.get(size);
-            own.is_none_or(|own| own.main_revision != revision)
+            own.is_none_or(|own| own.main_revision != revision || own.tall_revision != revision)
         })
     }
 
@@ -1363,12 +1467,13 @@ impl Turns {
         }
         let silent_at = self.last_output + self.timings.silent;
         let rests_at = silent_at.max(self.calm_at().unwrap_or(silent_at));
-        self.turn_input.lock().unwrap().next_turn(
+        let turn = self.turn_input.lock().unwrap().next_turn(
             Instant::now(),
             rests_at,
             self.timings.untyped,
             self.not_before,
-        )
+        );
+        turn.into_iter().chain(self.live_at(revision)).min()
     }
 
     /// Someone typed or looks with another size since the last turn.
@@ -1391,7 +1496,11 @@ impl Turns {
     }
 
     fn is_hurry(&self) -> bool {
-        self.turn_input.lock().unwrap().is_hurry() || self.pending_main_resize.is_some()
+        let input = self.turn_input.lock().unwrap();
+        // Whoever types on a device waits for the picture there. It comes first,
+        // and right after it their next keys.
+        let waits = self.live.drawing && input.typist.is_some() && !input.chat_writing;
+        input.is_hurry() && !waits || self.pending_main_resize.is_some()
     }
 
     fn give(&mut self, bytes: &[u8]) {
@@ -1480,7 +1589,7 @@ impl Turns {
                     self.raw.write(&all[told..i]);
                     told = i;
                 }
-                if self.stray >= LEFTOVER && !self.busy && !self.steps {
+                if self.stray >= LEFTOVER && !self.busy && !self.steps && !self.owed {
                     // The last drawing went on after the host had taken it.
                     (self.steps, self.unsure) = (true, true);
                 }
@@ -1622,12 +1731,13 @@ impl Turns {
     }
 
     /// Shows the program `size` and waits until its drawing is finished.
-    /// Returns `None` if it drew nothing (plain text program).
+    /// Returns `None` if it did not `begin` in time. A plain text program never
+    /// does. `need` is how many rows were filled before.
     fn draw_in(
         &mut self,
         size: (u16, u16),
         need: usize,
-        most_ms: u64,
+        begin: Duration,
         ctx: &mut TurnContext<'_>,
     ) -> Option<TallDrawing> {
         let open_wait = Instant::now();
@@ -1645,37 +1755,83 @@ impl Turns {
         if self.set_pty_size(size).is_err() {
             return None;
         }
-        let wait = if self.saw_sync_output {
-            DRAW_CLOSE_WAIT
+        // What it still owes for the last size can come first.
+        self.owed = std::mem::take(&mut self.owes);
+        // These only have to be as full as the last one was.
+        let known = self.live.drawing || size == self.main_size;
+        let (quiet, wait) = if self.owed || self.steps && !known {
+            (DRAW_STEPS_QUIET, DRAW_STEPS_QUIET * 3)
+        } else if self.live.drawing {
+            (DRAW_LIVE_QUIET, DRAW_CLOSE_WAIT)
+        } else if self.saw_sync_output || known {
+            (DRAW_QUIET, DRAW_CLOSE_WAIT)
         } else {
-            DRAW_UNMARKED_WAIT
-        };
-        let (quiet, wait) = if self.steps {
-            (DRAW_STEPS_QUIET, wait.max(DRAW_STEPS_QUIET * 3))
-        } else {
-            (DRAW_QUIET, wait)
+            (DRAW_QUIET, DRAW_UNMARKED_WAIT)
         };
         let mut closed: Option<Instant> = None;
-        while !self.disconnected && started.elapsed() < Duration::from_millis(most_ms) {
+        let mut looked: Option<(Instant, TallDrawing)> = None;
+        while !self.disconnected && started.elapsed() < DRAW_MAX {
             self.poll_queue(Duration::from_millis(2), ctx);
-            if !self.begun || self.turn_sync_open {
+            if !self.begun {
+                let waited = started.elapsed();
+                if waited >= DRAW_AGAIN && !self.owes && size.1 > 1 {
+                    let _ = self.set_pty_size((size.0, size.1 - 1));
+                    let _ = self.set_pty_size(size);
+                    self.owes = true;
+                }
+                // No key cuts short the way back to the main size.
+                let hurry = self.is_hurry() && size != self.main_size;
+                let begin = if hurry { begin.min(DRAW_HURRY) } else { begin };
+                if waited >= begin {
+                    self.owes = true;
+                    return None;
+                }
+                continue;
+            }
+            if self.turn_sync_open {
                 closed = None;
                 continue;
             }
-            let since = *closed.get_or_insert_with(Instant::now);
-            if !self.is_hurry() && self.last_output.elapsed() < quiet && since.elapsed() < wait {
+            // Some programs mark the end of a drawing. The others are quiet then.
+            let since = closed.get_or_insert_with(Instant::now).elapsed();
+            let still = self.last_output.elapsed();
+            let marked = self.saw_sync_output && !self.steps;
+            let hurry = self.is_hurry() && !self.owed;
+            let quiet = if hurry { DRAW_LIVE_QUIET } else { quiet };
+            let least = if marked {
+                Duration::ZERO
+            } else {
+                DRAW_LIVE_LEAST
+            };
+            if still < quiet && since < wait || since < least {
                 continue;
             }
-            if let Some(spare) = self.spare.as_mut()
-                && let Ok(now) = read_tall(spare)
-                && (now.filled * 2 >= need.min(usize::from(size.1))
-                    || started.elapsed() > Duration::from_millis(DRAW_MIN_FILL_MS))
+            if looked
+                .as_ref()
+                .is_none_or(|(at, _)| *at != self.last_output)
+            {
+                let now = self.spare.as_mut().and_then(|spare| read_tall(spare).ok());
+                looked = now.map(|now| (self.last_output, now));
+            }
+            let Some((_, now)) = &looked else {
+                continue;
+            };
+            // With fewer rows than before, the last ones can still be missing.
+            let need = need.min(usize::from(size.1));
+            let quiet = if hurry { DRAW_QUIET } else { DRAW_STEPS_QUIET };
+            let whole = marked || still >= quiet || since >= DRAW_UNMARKED_WAIT;
+            if now.filled >= need
+                || now.filled * 2 >= need && whole
+                || started.elapsed() > Duration::from_millis(DRAW_MIN_FILL_MS)
             {
                 self.answered = true;
-                return Some(now);
+                return looked.map(|(_, now)| now);
             }
         }
+        // It did not finish. The devices keep the picture that they have then.
+        self.owes = true;
         if self.begun
+            && !self.live.drawing
             && let Some(spare) = self.spare.as_mut()
         {
             return read_tall(spare).ok();
@@ -1751,7 +1907,8 @@ impl Turns {
         ctx: &mut TurnContext<'_>,
     ) -> TallDrawing {
         let mut end = seen;
-        for _ in 0..4 {
+        // While it works, it moves by itself.
+        for _ in 0..if self.busy { 1 } else { 4 } {
             if self.is_hurry() {
                 break;
             }
@@ -1812,12 +1969,8 @@ impl Turns {
         best
     }
 
-    fn most(&self) -> u64 {
-        if self.draws() {
-            DRAW_MAX_MS
-        } else {
-            DRAW_PLAIN_MS
-        }
+    fn most(&self) -> Duration {
+        if self.draws() { DRAW_MAX } else { DRAW_PLAIN }
     }
 
     /// Lets the program draw all that it can on a tall screen for this size.
@@ -1945,10 +2098,10 @@ impl Turns {
             self.always_fits = above == Some(0) && (self.always_fits || changes);
         }
         *ctx.next_rev = ctx.next_rev.wrapping_add(1);
-        let (id, made, tall) = (*ctx.next_rev, Instant::now(), Arc::new(tall));
+        let (id, made, tall) = (*ctx.next_rev, Some(Instant::now()), Arc::new(tall));
         if let Some(own) = self.drawings.get_mut(&size).filter(|_| !whole && !main) {
             (own.id, own.tall, own.above, own.made) = (id, tall, above, made);
-            own.more = more;
+            (own.more, own.tall_revision) = (more, *ctx.revision);
         } else {
             let mut new = DeviceDrawing {
                 size,
@@ -1960,6 +2113,7 @@ impl Turns {
                 } else {
                     u64::MAX
                 },
+                tall_revision: *ctx.revision,
                 live_frame,
                 live_view,
                 tall,
@@ -2004,10 +2158,10 @@ impl Turns {
         let need = old.as_ref().map_or(0, filled_rows);
         let most = self.most();
         let target = self.main_size;
-        let mut new = self.draw_in(target, need, most, ctx);
+        let mut new = self.draw_in(target, need, DRAW_PLAIN, ctx);
         if new.is_none() && self.missed && target.1 > 1 && !self.disconnected {
             // A program that drew for others must draw here too. When it was
-            // busy, it noticed no change. Show it one.
+            // busy, it noticed no change, and it can miss a size. Show it one.
             let _ = self.draw_in((target.0, target.1 - 1), 0, most, ctx);
             new = self.draw_in(target, need, most, ctx);
         }
@@ -2061,10 +2215,14 @@ impl Turns {
         };
         // The start of a command whose end is still on its way.
         let tail = self.pend.clone();
-        if old.as_ref() == Some(&now_frame) {
+        if old.as_ref().is_some_and(|old| looks_same(old, &now_frame)) {
             let _ = ctx.main.take_settings(&self.raw);
             ctx.main.write(&tail);
             return;
+        }
+
+        if old.as_ref().is_some_and(|old| scrolled(old, &now_frame)) {
+            self.displaced += 1;
         }
 
         let full_screen = self.raw.full_screen().unwrap_or(false);
@@ -2150,7 +2308,7 @@ impl Turns {
     /// often down as up. Then it means something else to it.
     fn check_the_wheel(&mut self, ctx: &mut TurnContext<'_>) {
         let main = self.drawings.get(&self.main_size);
-        let main = main.filter(|main| main.above.is_some() && main.made >= self.began);
+        let main = main.filter(|main| main.above.is_some() && main.made >= Some(self.began));
         if let Some(main) = main.filter(|_| self.turned)
             && let Some(now) = main_picture(ctx.main)
         {
@@ -2174,8 +2332,9 @@ impl Turns {
                 own.revision = *ctx.next_rev;
                 self.view_changed = true;
             }
-            own.main_revision = *ctx.revision;
+            (own.main_revision, own.tall_revision) = (*ctx.revision, *ctx.revision);
         }
+        self.live.behind = None;
         self.tell_view(ctx);
     }
 
@@ -2202,12 +2361,7 @@ impl Turns {
         if ctx.gate.holding() {
             return;
         }
-        if self.filled != self.fills_the_screen() {
-            // Another program has the terminal.
-            self.filled = !self.filled;
-            (self.hands_off, self.hides, self.always_fits) = (false, None, false);
-            (self.clears, self.answered, self.steps) = (false, false, false);
-        }
+        self.check_the_program();
         let now = Instant::now();
         let rests = now.saturating_duration_since(self.last_output) >= self.timings.silent
             && self.not_before.is_none_or(|wait| now >= wait)
@@ -2217,12 +2371,18 @@ impl Turns {
         let mut asked: Vec<_> = sizes.map(|size| size.unwrap_or(self.main_size)).collect();
         if asked.is_empty() {
             if !due {
+                if self.live_at(*ctx.revision).is_some_and(|at| now >= at) {
+                    self.draw_live(ctx);
+                }
                 return;
             }
+            // A live picture can be from a moment in between.
+            let whole = |own: &DeviceDrawing| own.main_revision == own.tall_revision;
             if !self.repair
                 && self.has_all()
+                && (self.drawings.values()).all(|own| whole(own) || is_new(own, ctx))
                 && let Some(picture) = main_picture(ctx.main)
-                && self.seen.as_ref() == Some(&picture)
+                && (self.seen.as_ref()).is_some_and(|seen| looks_same(seen, &picture))
             {
                 self.still_right(ctx);
                 return;
@@ -2267,6 +2427,10 @@ impl Turns {
         } else {
             self.turn_input.lock().unwrap().finish_turn(ctx.input);
         }
+        if self.keeps_its_size() {
+            self.drawings.clear();
+        }
+        self.live.ended = Instant::now();
     }
 
     /// The program is at work. It draws only the rows further up, and only for
@@ -2279,12 +2443,15 @@ impl Turns {
                 break;
             }
             if self.draw_for(size, false, ctx).is_none() {
-                self.no_answer();
+                if !self.is_hurry() {
+                    self.no_answer();
+                }
                 break;
             }
         }
         self.end_turn(ctx);
         self.check_the_wheel(ctx);
+        self.live.wrote(Instant::now());
         self.seen = None;
         self.view_changed = true;
         self.tell_view(ctx);
@@ -2308,6 +2475,7 @@ impl Turns {
             }
             match self.draw_for(size, true, ctx) {
                 Some(done) => all &= done,
+                None if self.is_hurry() => all = false,
                 None => {
                     self.no_answer();
                     answered = false;
@@ -2336,14 +2504,19 @@ impl Turns {
         // Only a complete turn makes the next one needless.
         self.seen = after.filter(|_| answered && all && !self.repair);
         for own in self.drawings.values_mut() {
-            if own.main_revision == start_revision {
-                own.main_revision = *ctx.revision;
+            for revision in [&mut own.main_revision, &mut own.tall_revision] {
+                if *revision == start_revision {
+                    *revision = *ctx.revision;
+                }
             }
+        }
+        if all && answered {
+            self.live.behind = None;
         }
         if std::mem::take(&mut self.unsure) {
             // Some of these drawings are only half of the picture.
             for own in self.drawings.values_mut() {
-                own.main_revision = u64::MAX;
+                (own.main_revision, own.tall_revision) = (u64::MAX, u64::MAX);
             }
             (self.seen, self.new_size) = (None, true);
         }
@@ -2683,7 +2856,10 @@ while True:
             let mut done = !process.turn_stats()?.switching;
             for size in sizes {
                 let own = process.device_drawing(*size)?;
-                done &= own.is_some_and(|own| own.main_revision != u64::MAX);
+                let whole = |own: DeviceDrawing| {
+                    own.main_revision != u64::MAX && own.tall_revision != u64::MAX
+                };
+                done &= own.is_some_and(whole);
             }
             if done {
                 return Ok(());
@@ -2803,6 +2979,7 @@ while True:
         thread::sleep(Duration::from_secs(4));
         let stats = process.turn_stats()?;
         assert!((1..=4).contains(&stats.rounds), "{stats:?}");
+        assert!(stats.live <= 6, "{stats:?}");
         // Someone who turns the phone does not wait for the end of the rest.
         process.set_other_sizes(vec![(100, 11)]);
         let start = Instant::now();
@@ -2893,7 +3070,7 @@ import fcntl, os, select, struct, sys, termios, time, tty
 fd = sys.stdin.fileno()
 tty.setraw(fd)
 marks, misses, slow, stays, every, hides, titled = False, 0, 0, False, 5, 0, False
-harm, mark, twice, rest = False, 0, False, None
+harm, mark, twice, rest, echoes = False, 0, False, None, False
 OPTIONS
 lines = [f"LINE {n:04d}" for n in range(1, count + 1)]
 up, first, spin, works, since, next_step = 0, 0, 0, False, None, 0
@@ -2928,6 +3105,8 @@ def draw():
         # As Agy: the first rows at once, and the others a little later.
         face = [row if y < 20 else "" for y, row in enumerate(face)]
         rest = time.time() + 0.05
+    if echoes:
+        rest = time.time() + 0.06
     words = "\x1b[2J\x1b[H" + "\r\n".join(face)
     say(f"\x1b[?2026h{words}\x1b[?2026l" if marks else words)
 def change():
@@ -2949,6 +3128,7 @@ draw()
 while True:
     if rest and (time.time() >= rest or size() != known):
         rest = None
+        spin += echoes
         change()
     if size() != known:
         known = size()
@@ -2969,6 +3149,8 @@ while True:
             break
         if b"W" in data:
             works = not works
+        if b"X" in data:
+            misses += 1
         turned = data.count(b"\x1b[<64;") - data.count(b"\x1b[<65;")
         mark += data.count(b"\x1b[<6") if harm else 0
         if turned:
@@ -3009,6 +3191,12 @@ while True:
         Ok(process)
     }
 
+    #[cfg(unix)]
+    fn numbers(frame: &Frame) -> Vec<u32> {
+        let number = |row: String| row.strip_prefix("LINE ")?.parse().ok();
+        plain_rows(frame).into_iter().filter_map(number).collect()
+    }
+
     /// The numbers of the lines on this picture from top to bottom, and what
     /// it says about the ones above.
     #[cfg(unix)]
@@ -3026,9 +3214,22 @@ while True:
         };
         let mut screen = process.screen_read().unwrap().show(want, true)?;
         let frame = screen.picture()?.context("a picture")?;
-        let number = |row: String| row.strip_prefix("LINE ")?.parse().ok();
-        let lines = plain_rows(&frame).into_iter().filter_map(number);
-        Ok((screen, lines.collect()))
+        Ok((screen, numbers(&frame)))
+    }
+
+    /// How wide the live picture is on this device, and its lines.
+    #[cfg(unix)]
+    fn live(
+        process: &crate::process::Process,
+        size: Option<(u16, u16)>,
+    ) -> Result<(usize, Vec<u32>)> {
+        let want = Want {
+            size,
+            ..Want::default()
+        };
+        let mut screen = process.screen_read().unwrap().show(want, true)?;
+        let frame = screen.picture()?.context("a picture")?;
+        Ok((frame.rows[0].len(), numbers(&frame)))
     }
 
     /// No line is missing, and none comes twice.
@@ -3150,7 +3351,7 @@ while True:
     /// one.
     #[cfg(unix)]
     #[test]
-    fn nobody_sees_half_a_picture_while_someone_reads() -> Result<()> {
+    fn nobody_sees_half_a_picture_while_someone_reads_and_the_agent_works() -> Result<()> {
         if !has_library() {
             return Ok(());
         }
@@ -3186,17 +3387,23 @@ while True:
                     ..Want::default()
                 };
                 let mut screen = process.screen_read().unwrap().show(want, true)?;
-                let rows = plain_rows(&screen.picture()?.context("a picture")?);
+                let frame = screen.picture()?.context("a picture")?;
+                let rows = plain_rows(&frame);
                 let text = rows.join("\n");
                 assert!(rows.contains(&"> INPUT".to_owned()), "{size:?}\n{text}");
                 let lines = rows.iter().filter_map(|row| row.strip_prefix("LINE "));
                 let lines: Vec<u32> = lines.map(|line| line.parse().unwrap()).collect();
-                assert!(lines.len() == 42 && in_order(&lines), "{size:?}\n{text}");
+                // The phone has a picture of its own all the time.
+                let (cols, count) = size.map_or((190, 42), |size| (usize::from(size.0), 25));
+                assert_eq!((frame.rows[0].len(), lines.len()), (cols, count), "{text}");
+                assert!(in_order(&lines), "{size:?}\n{text}");
                 pictures += 1;
             }
         }
         reads.join().unwrap()?;
-        assert!(process.turn_stats()?.read >= 3 && pictures > 100);
+        let stats = process.turn_stats()?;
+        assert!(stats.read >= 3 && stats.live >= 3, "{stats:?}");
+        assert!(pictures > 100, "{pictures}");
         let _ = process.stop();
         Ok(())
     }
@@ -3430,11 +3637,295 @@ while True:
             size: phone,
             ..Want::default()
         };
-        let mut screen = process.screen_read().unwrap().show(want, true)?;
-        let now = screen
-            .picture()?
-            .context("the phone heard of nothing new")?;
+        let start = Instant::now();
+        let now = loop {
+            let mut screen = process.screen_read().unwrap().show(want, true)?;
+            if let Some(now) = screen.picture()? {
+                break now;
+            }
+            anyhow::ensure!(
+                start.elapsed() < Duration::from_secs(1),
+                "the phone heard of nothing new"
+            );
+            thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(now.rows[0].len(), 46);
         assert!(plain_rows(&now).contains(&"LINE 9999".to_owned()));
+        let _ = process.stop();
+        Ok(())
+    }
+
+    /// What each device shows while the agent works: always its own layout, with
+    /// every line at its place, and nearly as new as on the PC.
+    #[cfg(unix)]
+    #[test]
+    fn every_device_keeps_its_own_layout_while_the_agent_works() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        for options in ["marks = True", ""] {
+            let mut process = agent(100, options)?;
+            let sizes = [(190, 45), (105, 30), (46, 28)];
+            process.set_other_sizes(sizes[1..].to_vec());
+            settles(&process, &sizes)?;
+            let before = process.turn_stats()?;
+            process.send(b"W".to_vec())?;
+            let start = Instant::now();
+            let mut seen: BTreeMap<(u16, u16), Vec<u32>> = BTreeMap::new();
+            while start.elapsed() < Duration::from_millis(2500) {
+                for size in sizes {
+                    let own = Some(size).filter(|size| *size != sizes[0]);
+                    let (cols, lines) = live(&process, own)?;
+                    let rows = usize::from(size.1) - 3;
+                    assert_eq!((cols, lines.len()), (usize::from(size.0), rows));
+                    assert!(in_order(&lines), "{lines:?}");
+                    let last = *lines.last().unwrap();
+                    let seen = seen.entry(size).or_default();
+                    assert!(seen.last().is_none_or(|before| *before <= last), "{seen:?}");
+                    if seen.last() != Some(&last) {
+                        seen.push(last);
+                    }
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let pc = *seen[&sizes[0]].last().unwrap();
+            for size in &sizes[1..] {
+                // It writes ten lines a second.
+                let own = &seen[size];
+                assert!(own.len() >= 4 && own.last().unwrap() + 15 >= pc, "{seen:?}");
+            }
+            // It only drew live pictures, and had most of the time for itself.
+            let now = process.turn_stats()?;
+            assert_eq!((now.rounds, now.read), (before.rounds, 0), "{now:?}");
+            let turns = now.live - before.live;
+            assert!((4..=20).contains(&turns), "{now:?}");
+            let _ = process.stop();
+        }
+        Ok(())
+    }
+
+    /// Every turn changes its picture, so every turn asks for another one.
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_that_changes_after_every_turn_gets_fewer_and_fewer() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        let mut process = agent(100, "marks = True; echoes = True")?;
+        process.set_other_sizes(vec![(46, 28)]);
+        thread::sleep(Duration::from_secs(4));
+        let stats = process.turn_stats()?;
+        assert!(stats.live + stats.rounds <= 14, "{stats:?}");
+        thread::sleep(Duration::from_secs(4));
+        let later = process.turn_stats()?;
+        let more = later.live + later.rounds - stats.live - stats.rounds;
+        assert!(more <= 5, "{stats:?} {later:?}");
+        let _ = process.stop();
+        Ok(())
+    }
+
+    /// The phone joins while the agent works, and its owner goes up at once.
+    #[cfg(unix)]
+    #[test]
+    fn a_device_that_joins_during_the_work_can_go_up_at_once() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        let mut process = agent(100, "marks = True")?;
+        process.send(b"W".to_vec())?;
+        thread::sleep(Duration::from_millis(300));
+        let phone = Some((46, 28));
+        process.set_other_sizes(vec![(46, 28)]);
+        let start = Instant::now();
+        while live(&process, phone)?.0 != 46 {
+            assert!(start.elapsed() < Duration::from_secs(1), "no picture");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (now, _) = look(&process, phone, 0, None)?;
+        let drawing = now.view.unwrap().drawing;
+        assert_eq!(drawing, Some(NEW_DRAWING));
+        let (page, lines) = look(&process, phone, 10, drawing)?;
+        assert_eq!((page.history_rows, lines.len()), (10, 28));
+        assert!(page.kept > Some(60) && in_order(&lines), "{lines:?}");
+        let _ = process.stop();
+        Ok(())
+    }
+
+    /// How long it takes until the phone shows a line that this device adds.
+    #[cfg(unix)]
+    fn typed_line(process: &crate::process::Process, on: Option<(u16, u16)>) -> Result<Duration> {
+        let phone = Some((46, 28));
+        settles(process, &[(46, 28), (190, 45)])?;
+        thread::sleep(Duration::from_millis(400));
+        let (_, before) = live(process, phone)?;
+        process.types_on(on);
+        process.send(b"N".to_vec())?;
+        let start = Instant::now();
+        loop {
+            let (cols, now) = live(process, phone)?;
+            assert_eq!(cols, 46);
+            if now.last() > before.last() {
+                return Ok(start.elapsed());
+            }
+            let waits = start.elapsed();
+            anyhow::ensure!(waits < Duration::from_secs(3), "no new line");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn whoever_types_on_a_device_sees_it_there_at_once() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        let mut process = agent(100, "marks = True")?;
+        process.set_other_sizes(vec![(46, 28)]);
+        // Nobody holds up the one who types on the PC.
+        let waits = typed_line(&process, None)?;
+        assert!(waits >= READER_UNTYPED, "{waits:?}");
+        let tries: Result<Vec<_>> = (0..3)
+            .map(|_| typed_line(&process, Some((46, 28))))
+            .collect();
+        let best = tries?.into_iter().min().unwrap();
+        assert!(best < READER_UNTYPED, "{best:?}");
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_size_that_the_agent_misses_holds_nobody_up() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        let mut process = agent(100, "marks = True")?;
+        process.set_other_sizes(vec![(46, 28)]);
+        settles(&process, &[(46, 28), (190, 45)])?;
+        thread::sleep(Duration::from_millis(300));
+        let last = live(&process, None)?.1.last().unwrap() + 2;
+        process.types_on(Some((46, 28)));
+        process.send(b"XN".to_vec())?;
+        thread::sleep(Duration::from_millis(60));
+        // The phone gets no picture now, and someone types on the PC.
+        process.types_on(None);
+        process.send(b"N".to_vec())?;
+        let start = Instant::now();
+        while live(&process, None)?.1.last() != Some(&last) {
+            assert!(start.elapsed() < Duration::from_secs(1), "the PC waits");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // It is asked again soon, and the phone never sees the PC's picture.
+        loop {
+            let (cols, lines) = live(&process, Some((46, 28)))?;
+            assert_eq!(cols, 46);
+            if lines.last() == Some(&last) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(2), "the phone waits");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[test]
+    fn only_an_editor_takes_its_cursor_along() {
+        let frame = |first: usize, input: bool, cursor: u16| {
+            let mut rows: Vec<_> = (first..first + 12)
+                .map(|n| row(&format!("line {n}")))
+                .collect();
+            if input {
+                rows.push(row("> what next"));
+            }
+            Frame {
+                rows,
+                background: Rgb::default(),
+                cursor: Some((3, cursor)),
+            }
+        };
+        // Line 10 stood in the tenth row, and stands in the fourth now.
+        assert!(scrolled(&frame(1, false, 9), &frame(7, false, 3)));
+        assert!(scrolled(&frame(7, false, 3), &frame(1, false, 9)));
+        assert!(!scrolled(&frame(1, false, 9), &frame(1, false, 9)));
+        // The cursor went to another line, and nothing else moved.
+        assert!(!scrolled(&frame(1, false, 9), &frame(1, false, 3)));
+        // An agent wrote six lines above its input.
+        assert!(!scrolled(&frame(1, true, 12), &frame(7, true, 12)));
+        let mut hidden = frame(7, false, 3);
+        hidden.cursor = None;
+        assert!(!scrolled(&frame(1, false, 9), &hidden));
+    }
+
+    /// It has to scroll when its cursor has no room on a small screen, and it
+    /// does not scroll back.
+    #[cfg(unix)]
+    #[test]
+    fn an_editor_loses_its_place_once_and_never_again() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        let script = r#"
+import fcntl, os, select, struct, sys, termios, tty
+fd = sys.stdin.fileno()
+tty.setraw(fd)
+known, top, cursor = None, 0, 0
+def size():
+    r, c, _, _ = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+    return c, r
+def draw():
+    global top
+    room = known[1] - 1
+    top = min(max(top, cursor - room + 1), cursor)
+    rows = [f"LINE {n:04d}" for n in range(top + 1, top + room + 1)] + ["file"]
+    sys.stdout.write("\x1b[H\x1b[2J" + "\r\n".join(rows) + f"\x1b[{cursor - top + 1};1H")
+    sys.stdout.flush()
+sys.stdout.write("\x1b[?1049h")
+while True:
+    if size() != known:
+        known = size()
+        draw()
+    if select.select([fd], [], [], 0.01)[0]:
+        data = os.read(fd, 1024)
+        if not data:
+            break
+        cursor = 40 if b"D" in data else 0
+        draw()
+"#;
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let mut process = spawn_python(script, timings)?;
+        process.resize(190, 45)?;
+        let start = Instant::now();
+        while look(&process, None, 0, None)?.1.len() != 44 {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first screen");
+            thread::sleep(Duration::from_millis(15));
+        }
+        process.set_other_sizes(vec![(46, 28)]);
+        settles(&process, &[(46, 28), (190, 45)])?;
+        let first = |size| -> Result<u32> { Ok(live(&process, size)?.1[0]) };
+        assert_eq!((first(None)?, first(Some((46, 28)))?), (1, 1));
+        // The phone has no room for line 41, so the editor scrolls for everyone.
+        process.send(b"D".to_vec())?;
+        let start = Instant::now();
+        while first(None)? == 1 {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "it never scrolled"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        // It does so only once. The phone sees the PC's picture from now on.
+        for _ in 0..2 {
+            process.send(b"U".to_vec())?;
+            thread::sleep(Duration::from_millis(500));
+            process.send(b"D".to_vec())?;
+            thread::sleep(Duration::from_millis(700));
+            assert_eq!((first(None)?, first(Some((46, 28)))?), (1, 1));
+        }
+        assert_eq!(live(&process, Some((46, 28)))?.0, 190);
         let _ = process.stop();
         Ok(())
     }
@@ -3598,6 +4089,7 @@ while True:
             id: 7,
             revision: 7,
             main_revision: 1,
+            tall_revision: 1,
             live_frame: Arc::new(Frame {
                 rows: Vec::new(),
                 background: Rgb::default(),
@@ -3607,7 +4099,7 @@ while True:
             tall: Arc::new(tall),
             above: Some(3),
             more: false,
-            made: Instant::now(),
+            made: None,
         };
         let page = own.page(None, 1);
         let (frame, view) = (page.frame.unwrap(), page.view.unwrap());
@@ -4270,8 +4762,7 @@ time.sleep(10)
 
     #[cfg(unix)]
     #[test]
-    fn three_devices_view_native_live_and_paginated_tall_and_fallback_while_writing() -> Result<()>
-    {
+    fn three_devices_view_native_live_and_paginated_tall_also_while_it_writes() -> Result<()> {
         if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
             return Ok(());
         }
@@ -4382,8 +4873,8 @@ while True:
         let legacy_text = plain_rows(legacy.frame.as_ref().unwrap()).join("\n");
         assert!(legacy_text.contains("V1 ITEM 120"), "{legacy_text}");
 
-        // When program writes new output (V2), non-main live falls back to main (190x45)
-        // immediately, then upgrades to fresh V2 native drawings after the next silent turn.
+        // When the program writes new output (V2), the phone keeps its own V1 picture
+        // until its own V2 picture is there. It never sees the one of the PC.
         process.send(b"N".to_vec())?;
         let saw_v2_main = Instant::now();
         while saw_v2_main.elapsed() < Duration::from_secs(3) {
@@ -4403,22 +4894,19 @@ while True:
             pc_v2_rev > phone_rev.max(mac_rev),
             "shared revision must advance monotonically: pc_v2={pc_v2_rev} mac={mac_rev} phone={phone_rev}"
         );
-        let mut phone_fallback = reader.viewer_for(Some((46, 28)), Some(phone_rev), 0, true)?;
-        if let Some(fb_frame) = phone_fallback.picture()? {
-            let hdr = &plain_rows(&fb_frame)[0];
-            assert!(
-                hdr.contains("V2 HDR 190x45") || hdr.contains("V2 HDR 46x28"),
-                "unexpected fallback header: {hdr}"
-            );
+        let mut phone_now = reader.viewer_for(Some((46, 28)), Some(phone_rev), 0, true)?;
+        if let Some(frame) = phone_now.picture()? {
+            let hdr = &plain_rows(&frame)[0];
+            assert!(hdr.contains("V2 HDR 46x28"), "unexpected header: {hdr}");
         }
         let wait_v2 = Instant::now();
         let mut phone_v2_rev = None;
         while wait_v2.elapsed() < Duration::from_secs(5) {
             let mut p = reader.viewer_for(Some((46, 28)), None, 0, true)?;
             let rev = p.revision;
-            if p.picture()?
-                .is_some_and(|f| plain_rows(&f)[0].contains("V2 HDR 46x28"))
-            {
+            let hdr = plain_rows(&p.picture()?.expect("a picture"))[0].clone();
+            assert!(hdr.contains("HDR 46x28"), "unexpected header: {hdr}");
+            if hdr.contains("V2") {
                 phone_v2_rev = Some(rev);
                 break;
             }

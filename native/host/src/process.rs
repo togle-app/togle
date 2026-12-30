@@ -100,28 +100,47 @@ impl Transcript {
             output = shared.lock().unwrap();
             output.feeding = false;
             let later_input = output.pending_input;
-            if !turn_input.is_some_and(|ti| ti.lock().unwrap().is_switching()) {
-                output.append(bytes);
+            if output.accept(turn_input, bytes) {
                 output.pending_input = later_input;
             }
-        } else if !turn_input.is_some_and(|ti| ti.lock().unwrap().is_switching()) {
-            output.append(bytes);
+        } else if output.accept(turn_input, bytes) {
             output.pending_input |= before_keys;
         }
     }
 
+    /// False for what the program draws for the screen of another device. That
+    /// does not count here. But the program can say at any time that it is done.
+    fn accept(&mut self, turn_input: Option<&Mutex<TurnInput>>, bytes: &[u8]) -> bool {
+        let other = turn_input.is_some_and(|ti| ti.lock().unwrap().is_switching());
+        if other {
+            self.hear(bytes);
+        } else {
+            self.append(bytes);
+        }
+        !other
+    }
+
     fn append(&mut self, bytes: &[u8]) {
+        self.hear(bytes);
+        self.keep(bytes);
+    }
+
+    /// What the program says about itself.
+    fn hear(&mut self, bytes: &[u8]) {
         if let Some(monitor) = &mut self.monitor {
             monitor.observe(bytes);
         }
-        self.revision = self.revision.wrapping_add(1);
         if let Some(signal) = self.osc.observe(bytes) {
             let replace =
                 signal.structured || !matches!(self.osc_signal, Some((prev, _)) if prev.structured);
             if replace {
-                self.osc_signal = Some((signal, self.revision));
+                self.osc_signal = Some((signal, self.revision.wrapping_add(1)));
             }
         }
+    }
+
+    fn keep(&mut self, bytes: &[u8]) {
+        self.revision = self.revision.wrapping_add(1);
         self.pending_input = false;
         self.updated = Some(std::time::SystemTime::now());
         self.bytes.extend(bytes);
@@ -1354,7 +1373,7 @@ impl Process {
                         // A held redraw predates deferred keyboard input.
                         let mut output = tx.lock().unwrap();
                         let pending = output.pending_input;
-                        output.append(bytes);
+                        output.keep(bytes);
                         output.pending_input |= pending;
                     }
                 });
@@ -2031,6 +2050,12 @@ impl Line {
         if let Some(renderer) = &self.renderer {
             renderer.set_other_sizes(sizes);
         }
+    }
+
+    /// The next keys come from a device with a screen of this size. None for
+    /// the main one. The program draws for that device first.
+    pub(crate) fn types_on(&self, size: Option<(u16, u16)>) {
+        self.turn_input.lock().unwrap().types_on(size);
     }
 
     #[cfg(all(test, unix))]

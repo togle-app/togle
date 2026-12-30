@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use togle_native_ghostty::Terminal;
-use togle_session::{Frame, PackedFrame, Screen, ScreenView};
+use togle_session::{Cell, CellStyle, Frame, PackedFrame, Screen, ScreenView};
 use turns::Ask;
 #[cfg(all(test, unix))]
 pub(crate) use turns::DeviceDrawing;
@@ -945,6 +945,21 @@ impl Snapshot {
 #[derive(Default)]
 struct Picture(Option<Visible>);
 
+/// Nobody can tell these two apart. An empty cell looks like one with a space,
+/// and a program that draws again can swap them.
+fn looks_same(one: &Frame, two: &Frame) -> bool {
+    let blank = |cell: &Cell| matches!(cell.text.as_str(), "" | " ");
+    let marks = CellStyle::INVERSE | CellStyle::UNDERLINE | CellStyle::STRIKE | CellStyle::OVERLINE;
+    let plain = |cell: &Cell| blank(cell) && !cell.style.has(marks);
+    let ground = |cell: &Cell| (cell.background, cell.style.background, cell.selected);
+    let cell = |(a, b): (&Cell, &Cell)| a == b || plain(a) && plain(b) && ground(a) == ground(b);
+    let row = |(a, b): (&Vec<Cell>, &Vec<Cell>)| a.len() == b.len() && a.iter().zip(b).all(cell);
+    one.cursor == two.cursor
+        && one.background == two.background
+        && one.rows.len() == two.rows.len()
+        && one.rows.iter().zip(&two.rows).all(row)
+}
+
 struct Visible {
     since: u64,
     revision: u64,
@@ -959,7 +974,7 @@ impl Picture {
             && revision > old.revision
             && old.kept == kept
             && old.view == view
-            && *old.frame == frame
+            && looks_same(&old.frame, &frame)
         {
             old.revision = revision;
             return;
@@ -1106,6 +1121,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn nobody_can_tell_an_empty_cell_from_a_space() {
+        let frame = |cell: Cell| Frame {
+            rows: vec![vec![cell; 3]],
+            background: Rgb::default(),
+            cursor: None,
+        };
+        let cell = |text: &str| Cell {
+            text: text.into(),
+            foreground: Rgb(9, 9, 9),
+            background: Rgb::default(),
+            style: CellStyle::default(),
+            selected: false,
+        };
+        let empty = frame(cell(""));
+        assert!(looks_same(&empty, &frame(cell(" "))));
+        let mut other = cell(" ");
+        other.foreground = Rgb(1, 2, 3);
+        assert!(looks_same(&empty, &frame(other.clone())));
+        // This color shows once the cell has a line under it.
+        other.style.flags = CellStyle::UNDERLINE;
+        assert!(!looks_same(&empty, &frame(other)));
+        let mut other = cell(" ");
+        other.background = Rgb(1, 2, 3);
+        assert!(!looks_same(&empty, &frame(other)));
+        assert!(!looks_same(&empty, &frame(cell("x"))));
+        let mut moved = frame(cell(""));
+        moved.cursor = Some((1, 0));
+        assert!(!looks_same(&empty, &moved));
     }
 
     #[test]

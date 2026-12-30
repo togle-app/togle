@@ -287,6 +287,7 @@ impl Lease {
         }
         if ready.is_ok() {
             let words = burst.words.as_bytes().to_vec();
+            (state.process).types_on(hold.paired_grid(&self.view.device));
             match state.process.send_by(words, guard.as_ref(), look.as_ref()) {
                 Ok(notice) => {
                     self.sequence += burst.count;
@@ -1189,6 +1190,7 @@ impl Terminals {
                 let look = self.ready.take();
                 let look = look.and_then(|coming| coming.look(state.process.agent()));
                 let words = input.as_bytes().to_vec();
+                (state.process).types_on(hold.paired_grid(&peer.pass.keys.device));
                 match state.process.send_by(words, None, look.as_ref()) {
                     Ok(sent) => {
                         // A lost response cannot repeat the keys.

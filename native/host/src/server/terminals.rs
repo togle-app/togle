@@ -228,6 +228,14 @@ impl Hold {
         own.or(said).filter(|size| Some(*size) != main)
     }
 
+    /// The size of a paired device, unless the main screen has it.
+    #[cfg(feature = "reach-setup")]
+    pub fn paired_grid(&self, device: &str) -> Option<(u16, u16)> {
+        let own = self.grids.get(&ViewerKey::Paired(device.to_owned()))?;
+        let main = self.target_size_at(Instant::now());
+        Some(clamp_size(own.size)).filter(|size| Some(*size) != main)
+    }
+
     #[cfg(test)]
     pub fn target_size(&self) -> Option<(u16, u16)> {
         self.target_size_at(Instant::now())
@@ -740,6 +748,7 @@ impl Terminals {
             let row = rows.rows.get(&session)?;
             let send = |bytes| row.line.send(row.agent, bytes, None, look.as_ref());
             let mut hold = row.hold.lock().unwrap();
+            row.line.types_on(hold.local_grid(client, None));
             let sent = hold.send(client, sequence, bytes.to_vec(), send);
             drop(hold);
             match (&sent, row.agent) {
