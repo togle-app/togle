@@ -973,6 +973,8 @@ impl Terminals {
         let live = follows.then(|| {
             frame["live"] = json!(true);
             frame["attempts"] = json!(attempt.is_some());
+            // A device can say at any time how large its view is.
+            frame["sizes"] = json!(true);
             if builds {
                 frame["changes"] = json!(CHANGES);
             }

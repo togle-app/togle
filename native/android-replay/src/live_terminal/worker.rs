@@ -7,6 +7,7 @@ use super::{
     pace::Pace,
     panes::{Lines, Mailbox, Rendered},
     remote_operation,
+    room::Size,
     shells::Tell,
 };
 use anyhow::{Result, anyhow};
@@ -27,7 +28,7 @@ use togle_native_reach::{
 use togle_native_terminal::{Terminal, canvas::ScreenPlace};
 use togle_session::{Provider, TerminalMarks, Wheel};
 
-/// The size of a terminal until its host says how large it is.
+/// The size of a terminal before the phone drew any.
 const COLUMNS: u16 = 52;
 const ROWS: u16 = 32;
 /// Nobody sees a page that was not drawn for this long.
@@ -46,8 +47,15 @@ pub(super) struct Shared {
     notice: Arc<Mutex<Option<String>>>,
     looked: Arc<Mutex<Instant>>,
     visible: Arc<AtomicBool>,
+    size: Arc<Mutex<Size>>,
     pub bell: Bell,
     page: egui::Context,
+}
+
+/// The size of the terminal that this phone showed last. The next one begins
+/// with it, and mostly keeps it.
+fn last_size() -> egui::Id {
+    egui::Id::new("live-terminal-size")
 }
 
 fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -56,7 +64,9 @@ fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     pub fn new(page: egui::Context) -> Self {
+        let size = page.data(|data| data.get_temp(last_size()));
         Self {
+            size: Arc::new(Mutex::new(size.unwrap_or((COLUMNS, ROWS)))),
             mailbox: Arc::default(),
             notice: Arc::default(),
             looked: Arc::new(Mutex::new(Instant::now())),
@@ -77,6 +87,18 @@ impl Shared {
     pub fn say(&self, notice: impl Into<String>) {
         *self.notice() = Some(notice.into());
         self.wake();
+    }
+
+    /// The columns and rows that the page has room for.
+    pub fn size(&self) -> Size {
+        *lock(&self.size)
+    }
+
+    pub fn set_size(&self, size: Size) {
+        *lock(&self.size) = size;
+        self.page
+            .data_mut(|data| data.insert_temp(last_size(), size));
+        self.bell.ring();
     }
 
     /// The page was drawn, or kept its stream behind another page.
@@ -306,7 +328,8 @@ impl Worker {
             None => connect_device(self.root.clone(), self.host.clone())?,
         };
         let pane = self.pane.as_deref();
-        let (stream, mut updates) = TerminalStream::open(reader, &self.task, pane, COLUMNS, ROWS)?;
+        let (cols, rows) = self.shared.size();
+        let (stream, mut updates) = TerminalStream::open(reader, &self.task, pane, cols, rows)?;
         log::info!("Paired Terminal connected");
         if self.pane.is_some() {
             log::info!("Paired Terminal restored a split");
@@ -315,7 +338,7 @@ impl Worker {
         self.shared.bell.calls(move || waker.wake());
         let mut reading = Reading {
             stream,
-            renderer: new_renderer(COLUMNS, ROWS)?,
+            renderer: new_renderer(cols, rows)?,
             published: false,
             place: None,
             history: 0,
@@ -341,6 +364,7 @@ impl Worker {
             }
             let visible = self.shared.is_visible() && since < LOOKS;
             reading.stream.set_visible(visible);
+            reading.stream.shows(self.shared.size());
             self.confirm(&mut reading);
             let says = (
                 reading.stream.yolo(),
@@ -581,8 +605,9 @@ impl Worker {
     fn select(&self, reading: &mut Reading) -> Result<Vec<TerminalUpdate>> {
         self.shared.mailbox().lines = None;
         let pane = self.pane.as_deref();
-        let updates = reading.stream.select(&self.task, pane, COLUMNS, ROWS)?;
-        reading.renderer = reading.renderer.engine().terminal(COLUMNS, ROWS)?;
+        let (cols, rows) = self.shared.size();
+        let updates = reading.stream.select(&self.task, pane, cols, rows)?;
+        reading.renderer = reading.renderer.engine().terminal(cols, rows)?;
         reading.published = false;
         reading.place = None;
         reading.history = 0;

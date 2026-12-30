@@ -17,6 +17,8 @@ mod panes;
 #[cfg(test)]
 #[path = "live_terminal/played.rs"]
 pub(super) mod played;
+#[path = "live_terminal/room.rs"]
+mod room;
 #[path = "live_terminal/shells.rs"]
 mod shells;
 #[path = "live_terminal/strip.rs"]
@@ -165,6 +167,8 @@ pub struct LiveTerminal {
     editing: bool,
     screens: KeptScreens,
     screen: OpenScreen,
+    /// The size that the host knows of.
+    room: room::Room,
     /// How many rows the program has.
     rows: usize,
     /// The host sent the screen that is shown. Until then it is the last one
@@ -236,6 +240,7 @@ impl LiveTerminal {
             editing: false,
             screens,
             screen,
+            room: room::Room::default(),
             rows: 0,
             live: false,
             marking: None,
@@ -623,6 +628,14 @@ impl LiveTerminal {
             away: self.history > 0,
         };
         let viewed = self.screen.show(ui, height, viewer);
+        if let Some(size) = self.screen.size() {
+            if let Some(size) = self.room.fits(size, Instant::now()) {
+                self.shared.set_size(size);
+            }
+            if self.room.waits() {
+                ui.ctx().request_repaint_after(room::STAYS);
+            }
+        }
         if self.screen.is_empty() && self.error.is_none() {
             let font = egui::FontId::monospace(look.size(Density::Touch));
             let words = egui::RichText::new("Opening terminal…").font(font);

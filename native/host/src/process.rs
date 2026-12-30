@@ -864,16 +864,28 @@ impl End {
         };
         // The child stays a zombie, so its number can't pass to another
         // program before the caller takes the exit code.
-        let how = libc::WEXITED | libc::WNOWAIT;
-        loop {
+        let look = |how| {
             // SAFETY: The system only fills in the record.
-            let told = unsafe {
-                let mut told: libc::siginfo_t = std::mem::zeroed();
-                libc::waitid(libc::P_PID, process, &mut told, how)
-            };
+            let mut about: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let told = unsafe { libc::waitid(libc::P_PID, process, &mut about, how) };
+            (told == 0, about.si_code)
+        };
+        loop {
+            let (told, code) = look(libc::WEXITED | libc::WNOWAIT);
+            let ends = [libc::CLD_EXITED, libc::CLD_KILLED, libc::CLD_DUMPED];
+            if told && ends.contains(&code) {
+                return true;
+            }
+            if told {
+                // macOS also tells that a program was paused. It did not end.
+                // Take that word, or the next look returns at once again.
+                look(libc::WSTOPPED | libc::WNOHANG);
+                thread::sleep(Duration::from_millis(20));
+                continue;
+            }
             let error = std::io::Error::last_os_error();
-            if told == 0 || error.kind() != std::io::ErrorKind::Interrupted {
-                return told == 0;
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return false;
             }
         }
     }
@@ -915,6 +927,43 @@ fn whoever_waits_for_the_end_of_a_program_sleeps_until_then() -> Result<()> {
     }
     // Afterwards nobody waits any more.
     end.wait();
+    Ok(())
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn a_paused_program_has_not_ended_and_holds_nobody_up() -> Result<()> {
+    let program = PathBuf::from("/bin/cat");
+    let process = Process::spawn(7, program, Vec::new(), std::env::temp_dir())?;
+    let pid = process.session.pid as libc::pid_t;
+    let signal = |signal| {
+        // SAFETY: The program is a child of this test and still runs.
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+        thread::sleep(Duration::from_millis(200));
+    };
+    let process = Arc::new(process);
+    for cols in [101, 102] {
+        signal(libc::SIGSTOP);
+        let (done, resized) = mpsc::channel();
+        let paused = Arc::clone(&process);
+        thread::spawn(move || done.send(paused.resize(cols, 30)));
+        let resized = resized.recv_timeout(Duration::from_secs(3));
+        resized.context("The terminal of a paused program is stuck")??;
+        signal(libc::SIGCONT);
+        assert_eq!(process.read(0)?.exit_code, None);
+    }
+    process.send(b"still here\n".to_vec())?;
+    let began = Instant::now();
+    while !String::from_utf8_lossy(&process.read(0)?.bytes).contains("still here") {
+        anyhow::ensure!(began.elapsed() < Duration::from_secs(5), "No answer");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: As above.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
+    while process.read(0)?.exit_code.is_none() {
+        anyhow::ensure!(began.elapsed() < Duration::from_secs(9), "It never ended");
+        thread::sleep(Duration::from_millis(10));
+    }
     Ok(())
 }
 
@@ -1470,7 +1519,8 @@ impl Process {
                     }
                     // A program can end with 259. Windows gives the same code
                     // for one that still runs, so `try_wait` never sees its end.
-                    let status = if ended {
+                    // Nobody else may wait here. Everyone needs this lock.
+                    let status = if ended && cfg!(windows) {
                         live.child.wait().map(Some)
                     } else {
                         live.child.try_wait()
