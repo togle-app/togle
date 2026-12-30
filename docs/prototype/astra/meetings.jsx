@@ -70,7 +70,8 @@ export function Meetings(){
  <div className="week"><div className="row"><b>{offsetDate(v.day).toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'})}</b><span className="grow"/><Btn kind="quiet" onClick={()=>changeDay(0)}>Today</Btn><Btn label="Previous week" icon="left" disabled={v.day<=-13} onClick={()=>changeDay(v.day-7)}/><Btn label="Next week" icon="right" disabled={v.day>20} onClick={()=>changeDay(v.day+7)}/></div>
  {!week&&<div className="days">{days.map(day=><button title={niceDate(day)} key={day} onClick={()=>changeDay(day)} aria-pressed={day===v.day} className={day===v.day?'today':''}><small>{['Mo','Tu','We','Th','Fr','Sa','Su'][((day+8)%7+7)%7]}</small><b>{offsetDate(day).getUTCDate()}</b><i className={list.some(e=>e.day===day)?'has-day':''}/></button>)}</div>}
  {week&&<small>{niceDate(days[0])} – {niceDate(days.at(-1))}</small>}</div>
- {(cal.length>0||!narrow)&&trouble.map(r=><SourceNotice compact stale={r.stale} account={r.account} kind="cal" key={r.account}/>)}
+ {cal.length>0&&trouble.map(r=><SourceNotice compact stale={r.stale} account={r.account} kind="cal" key={r.account}/>)}
+ {!cal.length&&!narrow&&trouble.length>0&&<div className="empty-list">No events available</div>}
  {cal.length===0?(narrow?<Connect kind="cal" account={v.calScope}/>:trouble.length?null:<div className="empty-list">Connect a calendar</div>):<>
  {narrow&&<Btn kind="text" className="mobile-find" onClick={findTime}><Orb s={19}/>Find a time</Btn>}
  {rows.map((row,i)=><React.Fragment key={row.id}>

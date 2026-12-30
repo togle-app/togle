@@ -84,7 +84,7 @@ export function LaunchPlan(){
      <Btn kind="outline" key={p.id} onClick={()=>show('newSession',{host:'pc',profile:p.id,project:locations.find(p=>p.host==='pc'&&p.account==='work')})}><ToolMark name={p.tool}/>{p.tool}</Btn>)}</div>
    </div>
    {!!s.earlier?.length&&<Btn kind="text" icon="history" onClick={()=>show('recentWork')}>Open recent work</Btn>}
-   <Btn kind="quiet" icon="branch" onClick={()=>show('planGoal',{text:'Improve checkout on small screens and check for clipped labels.'})}>Try a two-agent goal</Btn>
+   <Btn kind="quiet" icon="branch" onClick={()=>show('roomSetup',{verified:true,text:'Improve checkout on small screens and check for clipped labels.'})}>Try a team</Btn>
    <Btn kind="quiet" icon="plug" onClick={()=>connect(true)}>Connect Inbox and Calendar</Btn>
    <Btn kind="quiet" icon="terminal" onClick={skip}>Only use the terminal</Btn>
   </div>

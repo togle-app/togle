@@ -208,7 +208,7 @@ test('revoked, expired and cancelled requests cannot be replayed',()=>{
  const k=action(s,q.action),p=review(s,k)
  assert.equal(reviewAction(s,'desk',k,p.token,{now:findRequest(s,k).expires}),false)
  assert.equal(call(s,q).status,'cancelled')
- const other=example('rooms.create',2)
+ const other=example('teams.create',2)
  assert.equal(call(s,other).status,'needs_user')
  assert.ok(stopRequests(s,'desk','desktop',true))
  assert.equal(call(s,other).error,'unavailable')
@@ -222,7 +222,7 @@ test('revoked, expired and cancelled requests cannot be replayed',()=>{
  assert.equal(appCall(s,'script',{...q,input:{...q.input,account:'personal'}}).error,'unavailable')
 })
 test('a reviewed room contains just selected local sessions, an edit mid-review invalidates it',()=>{
- const s=local(),k=action(s,'rooms.create')
+ const s=local(),k=action(s,'teams.create')
  assert.ok(select(s,k,{members:['store']}))
  const before=review(s,k)
  s.sessions.find(x=>x.id==='store').title='Renamed'

@@ -2,7 +2,9 @@ import React,{useEffect,useRef,useState} from 'react'
 import {computers,accounts,agentPane,states,visible,canWrite} from './model'
 import {projectKey,fullPath,labelOf,projectTree} from './projects'
 import {useDesk,Btn,I,Status,Dot,ToolMark,Modal} from './ui'
-import {sessionStatus,sessionVisible,archivedOn} from './session-state.js'
+import {forkTitle,forkTerminal,sessionEntries,sessionStatus,archivedOn} from './session-state.js'
+import {ContinueSession} from './session-continue'
+import {resumeOffer,restoreOffer,restoreSavedSession} from './session-recovery.js'
 
 function keys(e){
  const node=e.target.closest('[data-node]')
@@ -32,7 +34,9 @@ export function Explorer({compact=false,rows}){
  const {s,v,show,go,navigate,device,narrow,panel,small}=useDesk()
  const root=useRef(null)
  const [hidden,setHidden]=useState({})
- const current=v.page==='agents'&&(!narrow||v.detail)?s.sessions.find(x=>x.id===v.agentId&&sessionVisible(s,device,x)):null
+ const entries=sessionEntries(s,device)
+ const target=v.page==='agents'&&(!narrow||v.detail)?entries.find(x=>x.id===v.agentId):null
+ const current=target?.readOnly?forkTerminal(s,device,target)||target:target
  const filtering=!compact&&(v.agentQuery||v.agentFilter!=='all')
  useEffect(()=>{
   if(!current)return
@@ -51,7 +55,7 @@ export function Explorer({compact=false,rows}){
   return ()=>cancelAnimationFrame(frame)
  },[current?.id,panel,small])
  function open(x){
-  const args={agentId:x.id,paneId:v.lastPane?.[x.id]||x.tabs[0].id,detail:true,focusPrompt:x.id}
+  const args={agentId:x.id,paneId:v.lastPane?.[x.id]||x.tabs[0]?.id,detail:true,focusPrompt:x.readOnly?null:x.id}
   // The project tree spans all computers, even when the full browser was
   // last filtered to a single computer. Honor the row selected in the tree.
   if(compact&&v.host!=='all'&&v.host!==x.host)args.host='all'
@@ -65,7 +69,7 @@ export function Explorer({compact=false,rows}){
  {computers(s).map(id=>{
   if(!visible(s,device,id)||!compact&&v.host!=='all'&&v.host!==id)return null
   const h=s.devices[id],expanded=expand(id)
-  const folders=projectTree(rows||s.sessions.filter(x=>sessionVisible(s,device,x)),id)
+  const folders=projectTree((rows||entries).filter(x=>!x.readOnly||!forkTerminal(s,device,x)),id)
   const archive=filtering?[]:archivedOn(s,device,id)
   const archiveKey='archive/'+id,openedArchive=hidden[archiveKey]===false
   if(filtering&&!folders.length)return null
@@ -83,16 +87,25 @@ export function Explorer({compact=false,rows}){
      </div>
      {opened&&<div className="branches">{p.sessions.map(x=>{
       const chosen=x.id===current?.id
-      const state=sessionStatus(s,device,x)
+      if(x.readOnly)return <div data-node="" key={x.id}>
+       <button data-main="" className={'row tree-session'+(chosen?' selected':'')} aria-current={chosen?'page':undefined}
+        title={forkTitle(x)+' · '+x.tool+' · Read only'} onClick={()=>open(x)}>
+        <ToolMark name={x.tool} s={15}/><span className="ellipsis grow">{forkTitle(x)}</span>{!compact&&<small>Read only</small>}
+       </button>
+      </div>
+      const state=x.closed?'stopped':sessionStatus(s,device,x)
       const agent=agentPane(x)
       const title=!compact&&x.setupLaunch&&x.title===x.tool+' · '+accounts[x.account].name?x.tool:x.title
       const profile=agent&&s.profiles.find(a=>a.id===agent.profile&&a.host===id)
       const type=x.taskId?'Linked task':agent?'Agent':'Terminal'
-      return <div data-node="" key={x.id}>
+       const resume=resumeOffer(s,device,x)
+       return <div data-node="" key={x.id} className={resume?.source?'tree-recovery':undefined}>
        <button data-main="" className={'row tree-session'+(chosen?' selected':'')} aria-current={chosen?'page':undefined} title={[title,type,agent?.profile||x.tool,accounts[x.account].name,states[state]].join(' · ')} onClick={()=>open(x)}>
         {agent?<ToolMark name={agent.type} s={15}/>:<I n="terminal" s={15}/>}<span className="ellipsis grow">{title}</span>
-        {!compact&&<small>{profile?.label||accounts[x.account].name}</small>}{state!=='idle'&&<Status iconOnly value={state}/>}
+        {!compact&&!resume?.source&&<small>{profile?.label||accounts[x.account].name}</small>}
+        {!resume?.source&&state!=='idle'&&<Status iconOnly value={state}/>}
        </button>
+       {resume?.source&&<ContinueSession x={x} short onOpen={()=>open(x)}/>}
       </div>
      })}</div>}
     </div>
@@ -117,16 +130,25 @@ export function Explorer({compact=false,rows}){
 }
 
 export function ArchivedSession({host,id}){
- const {s,device,close}=useDesk()
+ const {s,device,change,notify,close}=useDesk()
  // Recheck the identity and sharing on every draw, including reconnects.
  const x=archivedOn(s,device,host).find(row=>row.id===id)
  if(!x)return <Modal title="Session unavailable" close={close}><p>Check the current session list on this computer.</p></Modal>
  const log=x.tabs[0].log
- return <Modal title={x.title} close={close}>
+ const offer=restoreOffer(s,device,x)
+ function restore(){
+  if(!change(d=>restoreSavedSession(d,device,id,offer))){
+   notify('The saved session changed. Check it again.')
+   return
+  }
+  close()
+ }
+ return <Modal title={x.title} close={close} footer={offer&&<Btn kind="primary" onClick={restore}>Restore session</Btn>}>
   <div className="rows">
    <div className="row"><I n="archive"/><b>Archived on {s.devices[host].name}</b></div>
    <div className="meta">{x.tool} · {accounts[x.account].name} · {x.project}</div>
    {log.length?log.map((turn,i)=><div key={i}><b>{turn.cmd}</b><p>{turn.lines.join('\n')}</p></div>):<p>No saved output.</p>}
+   {offer&&<p>Restore returns this session to its project. Choose Continue there when you’re ready. Withdrawn requests stay unsent.</p>}
   </div>
  </Modal>
 }

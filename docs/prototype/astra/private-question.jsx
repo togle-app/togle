@@ -86,16 +86,16 @@ export function PrivateQuestion({roomId,version,itemId,taskId,source,event,raw,t
    <blockquote>{note.asked}<br/>{note.answer}</blockquote>
    {folders(s).map(f=><Btn key={f.key} kind="outline" onClick={()=>copyTo(f)}>{f.folder}</Btn>)}
   </div></Modal>
- return <Modal title={sharing?'Review room note':scratch?'Quick question':'Ask privately'} close={close} className="rmp-modal" footer={sharing?<><Btn onClick={()=>share(false)}>Back</Btn><Btn kind="primary" disabled={!!blocked||!note.draft.trim()||note.draft.length>3000} onClick={send}>Post to {title}</Btn></>:<>
+ return <Modal title={sharing?'Review team note':scratch?'Quick question':'Ask privately'} close={close} className="rmp-modal" footer={sharing?<><Btn onClick={()=>share(false)}>Back</Btn><Btn kind="primary" disabled={!!blocked||!note.draft.trim()||note.draft.length>3000} onClick={send}>Post to {title}</Btn></>:<>
   {(note.asked||note.prompt)&&<Btn onClick={()=>{change(d=>{delete d.privateNotes[key]});close()}}>Discard</Btn>}
   <Btn onClick={close}>Close</Btn>
   <Btn kind="primary" disabled={!note.prompt.trim()} onClick={ask}>Ask</Btn></>}>
   <div className="rows">
-   {sharing?<><b>{title} · {audience}</b><p>Everyone in this room can read the note. Only the text below will appear. No agent will start.</p>
-    <textarea rows={6} aria-label="Room note" value={note.draft} onChange={e=>save({draft:e.target.value})}/>
-    {note.draft.length>3000&&<small>{note.draft.length} / 3000</small>}{blocked&&<div className="warning">Wait for the room to be ready.</div>}</>:<>
+   {sharing?<><b>{title} · {audience}</b><p>Everyone in this team can read the note. Only the text below will appear. No agent will start.</p>
+    <textarea rows={6} aria-label="Team note" value={note.draft} onChange={e=>save({draft:e.target.value})}/>
+    {note.draft.length>3000&&<small>{note.draft.length} / 3000</small>}{blocked&&<div className="warning">Wait for the team to be ready.</div>}</>:<>
     <b>{account==='work'?'Work':'Personal'} · {profile.tool} · {profile.label||profile.id}</b>
-    <small>Uses this profile’s allowance. {scratch?'Temporary folder outside your projects. No connected tools. Discard or reset removes this example and its temporary files.':title+' · Only this excerpt goes into your question. No room post or new session.'}</small>
+    <small>Uses this profile’s allowance. {scratch?'Temporary folder outside your projects. No connected tools. Discard or reset removes this example and its temporary files.':title+' · Only this excerpt goes into your question. No team post or new session.'}</small>
     {quote&&<blockquote>{quote}</blockquote>}
     {note.answer&&note.quote===quote&&<div className="rmp-card"><b>{note.asked}</b><p>{note.answer}</p>
      {roomId&&<Btn kind="outline" onClick={()=>{if(!note.draft)save({draft:note.answer});share(true)}}>Review sharing</Btn>}

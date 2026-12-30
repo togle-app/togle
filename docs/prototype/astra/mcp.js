@@ -1,11 +1,13 @@
-import {sourceId} from './work-evidence.js'
+import {hasPromptDraft,originalLogins} from './terminal-talk.js'
+import {acknowledgeCheck,checkNotice,replyBasis,sourceId} from './work-evidence.js'
+import {accounts} from './model.js'
 import {stagingStamp} from './release-report.js'
-import {withResult,proofStamp} from './work-evidence.js'
+import {checkable,withResult,proofStamp} from './work-evidence.js'
 import {phoneCopy} from './result-copy.js'
 import {profileSnapshot} from './profile-labels.js'
 // Offline simulation. The profile owns its MCP tools and the source identity.
 // A binding is a specific device, CLI profile and verified resource, never a display name.
-import {recordReply} from './follow-up.js'
+import {recordReply,reminderKey,threadReminder,saveThreadReminder} from './follow-up.js'
 import {historyShared,hostAccess,phoneAssistants} from './host-geni.js'
 import {phoneMember} from './access.js'
 import {roomVisible,roomWriter} from './team-chat.js'
@@ -23,7 +25,7 @@ export const iconFor=kind=>kind==='cal'?'calendar2':kind
 export const replyAction={mail:'send',slack:'post',jira:'comment'}
 const permissionFor=kind=>kind==='cal'?'calendar':'inbox'
 const team=[
- {id:'chat-launch',kind:'slack',channel:'#launch',who:'sofia',account:'work',time:'9:10 AM',subject:'Which screen goes in the demo?',preview:'Can you confirm the welcome screen for the Friday demo?',body:['I’m recording the Friday walkthrough at noon. Should I show the new welcome screen or the current one?'],priority:true,unread:true,draft:'Please use the current screen for now. I’ll share the new version once we finish the review.',summary:'Sofia needs a decision about the welcome screen before noon.'},
+ {id:'chat-launch',kind:'slack',channel:'#launch',who:'sofia',account:'work',time:'9:10 AM',subject:'Which screen goes in the demo?',preview:'Can you confirm the welcome screen for the Friday demo?',body:['I’m recording the Friday walkthrough at noon. Should I show the new welcome screen or the current one?'],priority:true,unread:true,draft:'I’ll check which welcome screen opens in the demo build and let you know.',summary:'Sofia needs a decision about the welcome screen before noon.'},
  {id:'bug-218',kind:'jira',channel:'WEB-218',who:'leo',account:'work',time:'8:55 AM',subject:'Check the mobile export layout',preview:'Can you verify the download button on the smallest screen?',body:['The Download button wraps below the preview on narrow screens. Can you verify the Android layout before we close this issue?'],priority:true,unread:true,draft:'I’ll check the download button on a narrow Android screen and add the result here.',summary:'Leo wants the Android download button checked before closing WEB-218.'}
 ]
 export function sampleAgents(mode,mail,events){
@@ -112,10 +114,31 @@ export function unbind(s,account,kind,device=s.viewer||'desk'){
  if(kind==='mail'||kind==='cal')pauseBrief(s,account)
  // Removing the feed does not discard an in-progress desktop call.
 }
-export function repair(s,account,kind,id,device=s.viewer||'desk'){
+// Sample provider callback. A display address cannot attest to a provider,
+// resource, machine or CLI profile. Sign-in is scoped to this exact route.
+export function connectionOwner(s,r){
+ if(!r||s.viewer==='phone'||!s.live[r.host]||r.tool?.appOnly||!r.tool?.actions?.includes('read'))return null
+ const {account,kind,tool,host,id,profile,project,version}=r
+ const b=s.bindings[account]?.[kind]
+ const p=s.profiles.find(p=>p.id===profile&&p.account===account&&p.host===host&&!p.hidden&&p.tool===r.name)
+ if(!p||!project||tool.source!==sources[account]?.[kind]||r.selected&&
+  (!b||b.source!==tool.source||b.host!==host||b.profile!==profile||b.project!==project||b.id!==id))return null
+ const links=tool.link?tool.links?.filter(l=>l.id===tool.link&&l.source===tool.source):[]
+ if(tool.link&&links?.length!==1)return null
+ const linked=links[0]
+ const providerId=linked?.providerId||(account==='personal'?'google-42':'microsoft-a17')
+ if(linked&&!linked.providerId)return null
+ return {providerId,address:linked?.address||accounts[account].address,provider:accounts[account].provider,
+  route:JSON.stringify([id,host,project,account,kind,tool.source,tool.link,tool.name,profile,p.generation,version,providerId])}
+}
+export function identityMatches(s,r,callback){
+ const owner=connectionOwner(s,r)
+ return !!owner&&owner.route===callback?.route&&owner.providerId===callback.providerId
+}
+export function repair(s,account,kind,id,device=s.viewer||'desk',callback){
  if(device!=='desk'||s.viewer==='phone')return false
  const r=inspect(s,account,kind,id)
- if(!['expired','missing'].includes(r.issue)||!r.tool||r.tool.source!==sources[account][kind])return false
+ if(!['expired','missing'].includes(r.issue)||!identityMatches(s,r,callback)||s.failedSourceCheck===account+':'+kind)return false
  r.tool.issue=null
  return !inspect(s,account,kind,id).issue
 }
@@ -237,10 +260,10 @@ export function postAccountQuestion(s,device,ref,id,text,now=Date.now()){
 }
 export function agentView(s,device='desk'){
  const other=device==='desk'?'phone':'desk'
- const draftHolds=s.sessions.filter(x=>!!s.drafts[[other,x.id,x.tabs[0]?.id].join(':')]?.trim()&&
+ const draftHolds=s.sessions.filter(x=>hasPromptDraft(s,x,other)&&
   phoneMember(s)&&s.grants[x.host]?.terminal&&s.grants[x.host]?.tasks&&s.live.phone).map(x=>x.id)
  const view={...s,profiles:profileSnapshot(s,device),draftHolds,viewer:device,inbox:undefined,accountChats:sharedAccountChats(s,device)}
- if(device==='phone'){delete view.earlier;delete view.ruleFiles;delete view.privateNotes;delete view.releaseReviews;view.resultCopy=phoneCopy(s)}
+ if(device==='phone'){delete view.earlier;delete view.forkHistory;delete view.ruleFiles;delete view.privateNotes;delete view.releaseReviews;view.resultCopy=phoneCopy(s)}
  view.composeDrafts=Object.fromEntries(Object.keys(s.bindings).flatMap(id=>{
   const key=device+':compose:'+id
   return s.composeDrafts?.[key]&&s.composeDrafts[key].scope===writeReview(s,device,id,'mail')?[[key,s.composeDrafts[key]]]:[]
@@ -286,19 +309,27 @@ export function agentView(s,device='desk'){
  Object.assign(view,{access,inbox,mail:inbox.filter(m=>kindOf(m)==='mail'),events})
  if(device==='desk')return view
  delete view.appActions
+ delete view.checkRuns
+ delete view.scriptDraft
+ delete view.devUpdate
+ view.sessions=view.sessions.map(({savedBinding,...session})=>session)
  delete view.channelReads
  delete view.draftEvidence
+ delete view.keptWording
  delete view.stagingRequest
  delete view.talkReceipts
- if(s.talkLog)view.talkLog=s.talkLog.filter(m=>{
-  const visible=id=>s.sessions.some(x=>x.id===id&&phoneMember(s)&&s.grants[x.host]?.tasks&&s.grants[x.host]?.terminal)
-  return visible(m.from)&&visible(m.to)
- }).map(({id,from,to,sender,target,user,state,request,reply,channel,duplicate})=>({id,from,to,sender,target,user,state,request,channel,duplicate,reply:state==='done'?reply:undefined}))
+ const sharedSessions=new Set(s.sessions.filter(x=>phoneMember(s)&&s.grants[x.host]?.tasks&&s.grants[x.host]?.terminal).map(x=>x.id))
+ if(s.talkHold)view.talkHold=Object.fromEntries(Object.entries(s.talkHold).filter(([id])=>sharedSessions.has(id)))
+ if(s.talkLog)view.talkLog=s.talkLog.filter(m=>!m.script&&sharedSessions.has(m.from)&&sharedSessions.has(m.to)&&originalLogins(s,m))
+  .map(({id,from,to,sender,target,user,state,request,reply,channel,duplicate,checked,recovered,offer,cancelAsked})=>
+   ({id,from,to,sender,target,user,state,request,channel,duplicate,checked,recovered,offer:!!offer,cancelAsked,reply:state==='done'?reply:undefined}))
  delete view.pendingSourceSetup
  delete view.accountTerminals
  // Membership and input access are independent. Exclude the owner's
  // earlier discussions, private replies and the agent's delivery context.
- view.rooms=(s.rooms||[]).filter(r=>roomVisible(s,device,r)).map(({prior,seen,pending,...r})=>{
+ delete view.teamScope
+ view.rooms=(s.rooms||[]).filter(r=>roomVisible(s,device,r)).map(({prior,seen,pending,prompts,fences,...r})=>{
+  r.posts=r.posts.map(({assignment,mode,...post})=>post)
   if(pending){
    const {mark,context,original,returned,...safe}=pending
    r.pending=roomWriter(s,device,r)?safe:{id:safe.id,stage:'restricted'}
@@ -309,7 +340,27 @@ export function agentView(s,device='desk'){
  // source selection. Only a reviewed excerpt belongs in the shared agenda.
  const eventIds=new Set(events.map(e=>e.id))
  const inboxIds=new Set(inbox.filter(m=>!m.summaryOnly).map(m=>m.id))
+ // Mobile can show a warning or a busy indicator without the private request,
+ // project rules, comparison stamp or another device's terminal input.
+ view.keptWording=Object.fromEntries([...inboxIds].filter(id=>s.keptWording?.[id]).map(id=>[id,true]))
+ view.compareFirst=Object.fromEntries(inbox.filter(m=>inboxIds.has(m.id)&&s.draftEvidence?.[m.id]&&
+  s.draftEvidence[m.id]!==replyBasis(s,m,'desk')).map(m=>[m.id,true]))
+ view.sharedCheckTurns={}
+ view.checkAttention={}
+ for(const r of Object.values(s.checkRuns||{})){
+  if(sharedSessions.has(r.session)&&['running','question'].includes(r.phase))view.sharedCheckTurns[r.session]={phase:r.phase}
+  if(inboxIds.has(r.source.mailId))view.checkAttention[r.source.mailId]=checkNotice(r)
+ }
  const reportIds=new Set(inbox.map(m=>m.id))
+ const followUps={}
+ for(const m of inbox){
+  const row=threadReminder(s,m)
+  if(row&&inboxIds.has(m.id)){
+   const {account,kind,thread,at,version}=row
+   const key=reminderKey(view,m)
+   followUps[key]={key,account,kind,thread,at,version,changed:proofStamp(s,m,'desk')!==row.stamp}
+  }
+ }
  const canReadThread=r=>!!r&&serviceAllowed(s,device,r.host,'inboxChat')
  const routes=Object.values(access).flatMap(group=>Object.values(group).filter(Boolean))
  const data=Object.fromEntries(routes.map(r=>{
@@ -351,7 +402,7 @@ export function agentView(s,device='desk'){
  const {tier,online,ending}=s.plan
  return {...view,plan:{tier,online,ending},assistants,temporaryExpiry,call,checksDeferred:!!s.call,localNotes:{},meetingHistory:[],lastMeeting:null,liveAI:null,sources:{},
   threads:s.threads.filter(ref=>validThread(view,device,ref)),
-  data,drafts,replies:subset(s.replies,inboxIds),routines,sourceChecks,taskChecks,jobInstructions:subset(s.jobInstructions,editable),
+  data,drafts,followUps,replies:subset(s.replies,inboxIds),replyStart:subset(s.replyStart||{},inboxIds),routines,sourceChecks,taskChecks,jobInstructions:subset(s.jobInstructions,editable),
   seen:subset(s.seen,reportIds),snoozed:subset(s.snoozed,reportIds),handled:subset(s.handled,reportIds),slots:subset(s.slots,inboxIds),
   recaps:subset(s.recaps,eventIds),briefs:subset(s.briefs,eventIds),
   briefVersions:subset(s.briefVersions,eventIds),sharedBriefs:subset(s.sharedBriefs,sharedIds),
@@ -389,11 +440,12 @@ export function writeReview(s,device,account,kind,mailId){
   if(!m||m.summaryOnly||kind!=='cal'&&kindOf(m)!==kind)return null
   const source=inspect(s,account,kindOf(m))
   if(!allowed(source))return null
-  review.push(scope(source),mailId,m.who,m.subject,m.channel,m.body)
-  if(kind!=='cal'&&['csv','bug-218'].includes(mailId)){
+  review.push(scope(source),mailId,m.messageId,m.who,m.subject,m.channel,m.body)
+  if(kind!=='cal')review.push(threadReminder(s,m)?.version)
+  if(kind!=='cal'&&checkable(m)){
    const proof=proofStamp(s,m,device)
-   if(s.draftEvidence?.[mailId]&&s.draftEvidence[mailId]!==proof)return null
-   review.push(proof)
+   if(s.compareFirst?.[mailId]||s.draftEvidence?.[mailId]&&s.draftEvidence[mailId]!==replyBasis(s,m,device))return null
+   review.push(proof,!!s.keptWording?.[mailId])
    if(mailId==='csv'&&s.stagingRequest){
     const {id,stamp,destination,calendar}=s.stagingRequest
     const cal=inspect(s,'work','cal')
@@ -407,6 +459,26 @@ export function writeReview(s,device,account,kind,mailId){
  }
  return JSON.stringify(review)
 }
+// A time can be edited or reused while another screen has the old row.
+// Resolve the request again on the host. Only the computer can dismiss a
+// detached reminder, and only while the original source is still unavailable.
+export function dismissThreadReminder(s,device,shown,route){
+ if(!shown?.version)return false
+ const {account,kind,thread,version}=shown
+ const m=inboxItems(s).find(m=>m.account===account&&kindOf(m)===kind&&m.id===thread)
+ const active=m&&threadReminder(s,m)
+ let row
+ if(route===undefined){
+  if(device!=='desk'||s.viewer==='phone'||active?.key===shown.key)return false
+  row=s.followUps?.[shown.key]
+ }else{
+  if(!route||route!==writeReview(s,device,account,kind))return false
+  row=active
+ }
+ if(row?.version!==version||row.account!==account||row.kind!==kind||row.thread!==thread)return false
+ delete s.followUps[row.key]
+ return true
+}
 // Only the final review buttons dispatch writes. Re-resolve the saved binding at execution time.
 export function execute(s,request){
  const {account,kind,action,version,item,mailId,device=s.viewer||'desk'}=request
@@ -416,7 +488,9 @@ export function execute(s,request){
  const review=writeReview(s,device,account,kind,source)
  if(!review||(device==='phone'||request.review!==undefined)&&request.review!==review)return false
  const rows=s.data[r.tool.source]
- if(kind!=='cal'&&s.draftEvidence?.[mailId]&&proofStamp(s,inboxItems(s).find(m=>m.id===mailId),device)!==s.draftEvidence[mailId])return false
+ const thread=kind!=='cal'&&mailId&&inboxItems(s).find(m=>m.id===mailId&&m.account===account&&kindOf(m)===kind)
+ if(request.reminder!==undefined&&(!thread||!reminderKey(s,thread)||request.review!==review||
+  request.reminder!==null&&(!Number.isInteger(request.reminder)||request.reminder<0||request.reminder>=1440)))return false
  const record={agent:r.id,host:r.host,profile:r.profile,account,kind,tool:r.tool.name,action,id:item.id}
  if(kind!=='cal'&&(typeof item.text!=='string'||!item.text.trim()||s.agentRuns.some(run=>run.account===account&&run.kind===kind&&run.id===item.id)))return false
  if(kind==='mail'&&action==='send'){
@@ -464,6 +538,17 @@ export function execute(s,request){
   delete s.sharedBriefs?.[item.id]
   if(action==='create'&&item.source)s.seen[item.source]=true
  }else return false
+ if(thread&&request.reminder!==undefined)saveThreadReminder(s,thread,request.reminder,proofStamp(s,thread,device))
+ if(thread){
+  acknowledgeCheck(s,mailId)
+  delete s.keptWording?.[mailId]
+  const checked=s.tasks.find(t=>t.fromCheck&&t.link===mailId&&t.account===account&&t.proof?.source===sourceId(thread))
+  if(checked?.status==='ready'&&!threadReminder(s,thread)){
+   checked.status='done'
+   const session=s.sessions.find(x=>x.id===checked.agent&&x.taskId===checked.id)
+   if(session){delete session.taskId;delete checked.agent}
+  }
+ }
  const ref=mailId&&threadRef(s,'inbox',mailId)
  if(ref&&findThread(s,ref))logThread(s,ref,'sent',kind==='mail'?'Reply sent in preview':kind==='jira'?'Comment added in preview':'Reply posted in preview')
  s.agentRuns.unshift(record)

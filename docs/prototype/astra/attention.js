@@ -1,11 +1,12 @@
 import {threadAnswered,accounts,agentPane,appointments,canControlTask,people,states,updateTask,visible} from './model.js'
 import {connectionIssues,inboxItems,inspect,roles,serviceAllowed} from './mcp.js'
 import {geniAccess,geniHost,hostAccess} from './host-geni.js'
-import {sessionVisible} from './session-state.js'
+import {sessionVisible,sessionStatus} from './session-state.js'
+import {proofStamp,checkable,checkNotice} from './work-evidence.js'
 import {goalRunning,releaseSource,stepAvailable,validWatch} from './goal-access.js'
 import {jobVisible} from './scheduled-job.js'
 import {stagingReport} from './release-report.js'
-import {answered,followDue} from './follow-up.js'
+import {answered,followDue,reminderDue,threadReminder,newerRequest} from './follow-up.js'
 
 // Read a report through the linked agent on its own host. A different project,
 // revision or profile cannot reuse the result. No hosted subscription is involved.
@@ -132,7 +133,18 @@ export function finishRelease(s,manualDevice){
  updateTask(s,check.task.id,{status:'ready',progress:null,answer})
  return true
 }
+export function checkAttention(s,m){
+ const phase=checkNotice(s.checkRuns?.['mail:'+m.id])||s.checkAttention?.[m.id]
+ return {question:'Check needs your input',failed:'Check failed',changed:'Check changed',restart:'Check interrupted by restart'}[phase]
+}
 export function mailGroup(s,m,device){
+ if(checkAttention(s,m))return 'Your turn'
+ if(newerRequest(s,m)&&!s.handled[m.id]&&!s.snoozed[m.id])return 'Your turn'
+ const reminder=threadReminder(s,m)
+ if(reminder){
+  const changed=reminder.changed??(proofStamp(s,m,device)!==reminder.stamp)
+  return changed||reminderDue(s,reminder)?'Your turn':'Follow up'
+ }
  if(s.handled[m.id])return 'Handled'
  if(s.snoozed[m.id])return 'Later'
  if(m.id==='ship'&&!m.summaryOnly&&!answered(s)){
@@ -161,11 +173,14 @@ export function attention(s,device){
  for(const m of mail){
   const check=m.id==='ship'&&releaseState(s,device)
   const state=m.id==='ship'&&followDue(s)?' · Before Maya’s 3 PM call':check?.deployment?' · '+check.deployment.title:check&&!check.online?' · Offline':check?.complete?' · Checks passed':check?.failed?' · Check failed':m.id==='ship'?' · By 3 PM':''
-  entries.push({key:'mail-'+m.id,mail:m,title:m.subject,detail:people[m.who].name+' · '+(m.channel?m.channel+' · ':'')+accounts[m.account].name+state})
+  const reminder=threadReminder(s,m)
+  const attention=checkAttention(s,m)
+  const label=attention?' · '+attention:newerRequest(s,m)?' · New request':reminder?(reminderDue(s,reminder)?' · Follow up now':' · Check updated'):state
+  entries.push({key:'mail-'+m.id,mail:m,title:m.subject,detail:people[m.who].name+' · '+(m.channel?m.channel+' · ':'')+accounts[m.account].name+label})
  }
  for(const t of tasks){
   // The release check is evidence for Maya’s decision. Keep the full result in Tasks.
-  if(t.status!=='ready'||mail.some(m=>!m.summaryOnly&&t.link===m.id&&['csv','bug-218'].includes(t.link))||t.id==='api'&&s.release.passed===s.release.total&&inbox.some(m=>m.taskId===t.id))continue
+  if(t.status!=='ready'||inbox.some(m=>!m.summaryOnly&&t.account===m.account&&t.link===m.id&&checkable(m)&&(mail.includes(m)||threadReminder(s,m)||threadAnswered(s,m.id)||s.handled[m.id]||s.snoozed[m.id]))||t.id==='api'&&s.release.passed===s.release.total&&inbox.some(m=>m.taskId===t.id))continue
   entries.push(taskRow(t))
  }
  return entries
@@ -173,7 +188,7 @@ export function attention(s,device){
 
 export function dependencies(s,host,device){
  const sessions=s.sessions.filter(x=>x.host===host&&sessionVisible(s,device,x))
- const active=sessions.filter(x=>s.tasks.some(t=>t.agent===x.id&&['working','waiting'].includes(t.status)))
+ const active=sessions.filter(x=>!x.closed&&sessionStatus(s,device,x)==='working')
  const feeds=[]
  for(const [account,bindings] of Object.entries(s.bindings)){
   for(const [kind,r] of Object.entries(bindings)){

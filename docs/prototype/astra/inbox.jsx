@@ -1,17 +1,18 @@
 import {CheckAction} from './work-evidence.jsx'
+import {acknowledgeCheck,undoCheckNotice,checkable,mailProof} from './work-evidence.js'
 import React,{useState,useRef} from 'react'
 import {useDesk,MobileActions,Avatar,Orb,Top,I,Choice,Dot,Btn,Empty,Badge} from './ui'
-import {canStopWatch,mailGroup,releaseState,stopWatch,watchRelease} from './attention'
-import {answered,followDue} from './follow-up'
+import {canStopWatch,checkAttention,mailGroup,releaseState,stopWatch,watchRelease} from './attention'
+import {answered,followDue,threadReminder,reminderDue} from './follow-up'
 import {Reminder} from './release-evidence'
-import {outdatedDraft,setReplyDraft,restoreReplyDraft} from './release-drafts'
+import {outdatedDraft,setReplyDraft,restoreReplyDraft,compareCheckedReply,reconcileReply} from './release-drafts'
 import {Suggestions} from './setup'
 import {problem} from './agents'
 import {failedSources} from './source-recovery.js'
 import {CurrentMailbox,SourceNotice,UnavailableSources} from './source-recovery.jsx'
 import {ThreadLink} from './conversation-history'
 import {ManageArea} from './account-panel'
-import {writeReview,postThread,threadRef,validThread,inboxKinds,inspect,kindOf,kindsFor,roles} from './mcp'
+import {writeReview,dismissThreadReminder,postThread,threadRef,validThread,inboxKinds,inspect,kindOf,kindsFor,roles} from './mcp'
 import {threadAnswered,sentWords,accounts,people,time,niceDate,range,isNew,scheduleDefaults,times,uid,visible} from './model'
 
 export function AccountChoice({kind,onSelect}){
@@ -53,7 +54,7 @@ export function Inbox(){
  React.useEffect(()=>{if(device==='phone'&&v.scope!=='all'&&!selectedKinds.length)navigate({scope:'all',source:'all',mailQuery:''})},[device,v.scope,selectedKinds.length])
  const filtered=selectedKinds.filter(k=>source==='all'||source===k)
  const list=s.inbox.filter(m=>filtered.includes(kindOf(m))&&(v.scope==='all'||m.account===v.scope)&&[m.subject,m.channel,roles[kindOf(m)],m.preview,people[m.who].name,m.body?.join(' ')].join(' ').toLowerCase().includes(v.mailQuery.toLowerCase()))
- const active=list.filter(m=>!s.handled[m.id]&&!s.snoozed[m.id])
+ const active=list.filter(m=>checkAttention(s,m)||!s.handled[m.id]&&!s.snoozed[m.id])
  const groups=['Your turn','Geni is watching','Follow up','Waiting on others','Worth knowing'].map(name=>[name,active.filter(m=>mailGroup(s,m,device)===name)])
  const sets={focus:groups,all:[['All messages',list]],later:[['Snoozed',list.filter(m=>s.snoozed[m.id])]],handled:[['Handled',list.filter(m=>s.handled[m.id])]]}
  const rows=sets[v.mailbox].flatMap(g=>g[1])
@@ -89,7 +90,8 @@ export function Inbox(){
   </header>
   <div className="scroller grow">
    {device==='desk'&&filtered.includes('mail')&&Object.keys(s.access).filter(inScope).map(id=><CurrentMailbox key={id} account={id}/>)}
-   {(connected||!narrow)&&trouble.map(r=><SourceNotice compact stale={r.stale} account={r.account} kind={r.kind} key={r.account+r.kind}/>)}
+   {connected&&trouble.map(r=><SourceNotice compact stale={r.stale} account={r.account} kind={r.kind} key={r.account+r.kind}/>)}
+   {!connected&&!narrow&&trouble.length>0&&<div className="empty-list">No conversations available</div>}
    {!connected?(narrow?<Connect kind={feature} account={v.scope}/>:trouble.length?null:<div className="empty-list"><I n="mail" s={21}/><b>Connect your inbox</b><span>Choose an account for {roles[feature]||'your tools'}.</span><Btn kind="soft" onClick={()=>openSetup(feature)}>Connect</Btn></div>):rows.length===0?<Empty title={hiddenMatches?'No matches in this view':v.mailQuery?'No messages found':v.mailbox==='later'?'Nothing snoozed':v.mailbox==='handled'?'Nothing handled yet':'You’re caught up'} text={hiddenMatches?'Matching conversations are in All.':v.mailQuery?'Try a different word or account.':'Other conversations are still in All.'}><Btn kind="soft" onClick={resetSearch}>{hiddenMatches?'Show matching messages':'See all messages'}</Btn></Empty>:sets[v.mailbox].map(([title,group])=>group.length>0&&<section key={title} className="mailgroup">
    <div className="sectionCap">{title} <span>{group.length}</span></div>{group.map(item=><ThreadRow key={item.id} m={item} selected={(!narrow||v.detail)&&item.id===m?.id}/>)}</section>)}
   </div>
@@ -174,7 +176,7 @@ function ReleaseReply({check,useDraft}){
   <Btn kind="soft" onClick={()=>show('settings',{tab:'devices',host:task.host})}>Reconnect</Btn>{check.following&&cancel}</div>:
   check.fixing?<p>{check.coordinating?'The repair plan is in progress.':'The repair plan is paused.'} Review the plan before confirming Friday.</p>:
   !check.available&&!complete?<p>Geni is unavailable. Check access in Settings or open the release task.</p>:
-  check.failed?<div><p>The New York export failed on staging. Review a repair plan before confirming Friday.</p><Btn kind="primary" onClick={()=>show('planGoal',{release:true})}>Plan a fix</Btn></div>:
+  check.failed?<div><p>The New York export failed on staging. Review a repair plan before confirming Friday.</p><Btn kind="primary" onClick={()=>show('roomSetup',{verified:true,release:true})}>Plan a fix</Btn></div>:
   check.earlier?<p>Staging tested {check.observed}. Check the current build {check.revision} before replying.</p>:
   !ready?<p>The check stopped. Review the task before replying.</p>:watching?<div role="status"><h3>Waiting for the last check</h3><p>{followDue(s)?'The last check is still running. You can update Maya now.':'I’ll bring this back for review when staging passes. Nothing will be sent.'}</p>{cancel}</div>:<>
  {!complete&&<div className="tabs">{[['now','Reply now'],['later','When checks pass']].map(([id,text])=><button key={id} className={id===timing?'active':''} onClick={()=>setTiming(id)}>{text}</button>)}</div>}
@@ -192,7 +194,15 @@ function Message({m,rows}){
  const kind=kindOf(m),channel=m.channel
  const target=channel?(kind==='jira'?'Comment on ':'Reply in ')+channel:'Reply to '+people[m.who].name
  const contact=people[m.who],i=rows.indexOf(m),draft=s.drafts[m.id]||''
- const staleDraft=draft.trim()&&['csv','bug-218'].includes(m.id)&&!writeReview(s,device,m.account,kind,m.id)
+ const staleDraft=draft.trim()&&checkable(m)&&!writeReview(s,device,m.account,kind,m.id)
+ const reminder=threadReminder(s,m)
+ const newer=staleDraft&&compareCheckedReply(s,m,device)
+ function reconcile(choice){
+  const ok=change(d=>reconcileReply(d,m.id,choice,newer))
+  if(!ok)return notify('The draft or check changed. Compare again.')
+  const updated=choice==='keep'?draft:newer.text
+  notify(choice==='keep'?'Your wording kept':'Updated draft',()=>change(d=>{if(d.drafts[m.id]===updated)restoreReplyDraft(d,m.id,s)}))
+ }
  const canAsk=validThread(s,device,threadRef(s,'inbox',m.id))
  const linked=s.tasks.find(t=>t.link===m.id&&visible(s,device,t.host))
  const setDraft=(text,version,base)=>change(d=>setReplyDraft(d,m.id,text,version,base))
@@ -212,10 +222,19 @@ function Message({m,rows}){
   if(ok)openReply()
  }
  function handle(){
+  if(reminder)return show('finishThread',{reminder,review:writeReview(s,device,m.account,kind,m.id)})
   if(m.id==='ship'&&!s.handled.ship&&(s.release.followUp||s.release.watch))return show('resolveFollow',{review:writeReview(s,device,'work','mail','ship')})
   const state=s.handled[m.id]
-  change(d=>{d.handled[m.id]=!state;delete d.snoozed[m.id];d.seen[m.id]=true})
-  notify(state?'Returned to Priority':'Marked as handled',()=>change(d=>{d.handled[m.id]=state;d.seen[m.id]=s.seen[m.id];d.snoozed[m.id]=s.snoozed[m.id]}))
+  const seen=change(d=>{
+   d.handled[m.id]=!state
+   delete d.snoozed[m.id]
+   d.seen[m.id]=true
+   return !state&&acknowledgeCheck(d,m.id)
+  })
+  notify(state?'Returned to Priority':'Marked as handled',()=>change(d=>{
+   undoCheckNotice(d,m.id,seen)
+   d.handled[m.id]=state;d.seen[m.id]=s.seen[m.id];d.snoozed[m.id]=s.snoozed[m.id]
+  }))
  }
  function openTask(){linked?go('tasks',linked.id):show('newTask',{mailId:m.id})}
  return <>
@@ -232,15 +251,24 @@ function Message({m,rows}){
  <time>{m.time}</time><Btn icon="reply" label="Reply" onClick={openReply}/></div>
  {showInfo&&<div className="sender-details"><b>From</b> {contact.email}<br/><b>To</b> {accounts[m.account].address}<br/><b>Mailbox</b> {accounts[m.account].provider}</div>}</header>
  <div className="lettertext">{m.body.map((p,j)=><p key={j} className={!channel&&j===m.body.length-1?'signature-line':''}>{p}</p>)}</div>
- {!canAsk?<p className="note">Geni is unavailable on {s.devices[s.access[m.account][kind].host].name}. You can still write a reply.</p>:check?<ReleaseReply check={check} useDraft={(value,version)=>{setDraft(value,version);openReply()}}/>:m.id==='launch'?<TimeSuggestions m={m}/>:<section className="suggestion other-suggestion"><div className="suggestion-header"><Orb/>Geni</div>{m.id==='csv'||m.id==='bug-218'?<CheckAction m={m}/>:<p>{m.summary}</p>}{offerTask&&<Btn kind="soft" icon="addTask" onClick={openTask}>Make task</Btn>}</section>}
- {s.replies[m.id]?.map((r,i)=><div className="mail-reply" key={i}><div className="row"><Avatar who="alex" size={26}/><b>You</b><Badge id={m.account} short/><span className="grow"/><span className="muted">{channel?'Posted':r?.purpose==='question'?'Recheck requested':'Sent'} in preview</span></div><p>{sentWords(r)}</p></div>)}
+ {reminder&&<div className="commitment row wrap"><I n="bell" s={15}/><span className="grow">{reminderDue(s,reminder)?'Follow up now':'Follow up at '+time(reminder.at)}</span>
+  <Btn kind="text" onClick={()=>{
+   const route=writeReview(s,device,m.account,kind)
+   if(!change(d=>dismissThreadReminder(d,device,reminder,route)))notify('This reminder changed. Check Today.')
+  }}>Dismiss reminder</Btn></div>}
+ {!canAsk?<p className="note">Geni is unavailable on {s.devices[s.access[m.account][kind].host].name}. You can still write a reply.</p>:check?<ReleaseReply check={check} useDraft={(value,version)=>{setDraft(value,version);openReply()}}/>:m.id==='launch'?<TimeSuggestions m={m}/>:<section className="suggestion other-suggestion"><div className="suggestion-header"><Orb/>Geni</div>{checkable(m)?<CheckAction m={m}/>:<p>{m.summary}</p>}{offerTask&&<Btn kind="soft" icon="addTask" onClick={openTask}>Make task</Btn>}</section>}
+ {s.replies[m.id]?.map((r,i)=><div className="mail-reply" key={i}><div className="row"><Avatar who="alex" size={26}/><b>You</b><Badge id={m.account} short/><span className="grow"/><span className="muted">{i<s.replyStart?.[m.id]?'Earlier reply':(channel?'Posted':r?.purpose==='question'?'Recheck requested':'Sent')+' in preview'}</span></div><p>{sentWords(r)}</p></div>)}
  </article></div>
  <div className="reply-foot"><div className={'replybox '+(write||draft?'expanded':'')}>
  {(write||draft)&&<div className="row reply-to"><I n="reply" s={15}/><span>{channel?target:'To '+contact.name}</span><span className="grow"/><Badge id={m.account} short/><Btn label="Discard draft" icon="trash" onClick={()=>{setDraft('');setWrite(false);notify('Draft discarded',()=>change(d=>{if(!d.drafts[m.id]&&d.replies[m.id]?.length===s.replies[m.id]?.length)restoreReplyDraft(d,m.id,s)}))}}/></div>}
  <div className="row replymain">{!write&&!draft&&<I n="reply"/>}<textarea rows={write||draft?3:1} value={draft} placeholder={(channel?target:'Reply to '+contact.name.split(' ')[0])+'…'} aria-label={target} ref={box} onFocus={beginReply} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'&&!draft)setWrite(false)}}/>
  {canAsk&&!write&&!draft&&<button className="draft-geni" onClick={makeDraft}><Orb s={19}/>Draft with Geni</button>}
  </div>
- {staleDraft&&<p role="alert" className="warning">Source or check changed. Your draft is saved. Copy any edits you want to keep before discarding it and starting a fresh review.</p>}
+  {staleDraft&&<div role="alert" className="warning">Source or check changed. Your draft is saved.{device==='phone'&&' Compare it on your computer before sending.'}
+  {newer?<details><summary>Compare updated reply</summary><p>{newer.text}</p>
+   <small>{newer.exact?'Only the checked passage changes.':'Replacing the draft will replace all your text.'}</small>
+   <div className="row wrap"><Btn kind="soft" onClick={()=>reconcile('refresh')}>Replace with updated reply</Btn>
+   <Btn kind="text" onClick={()=>reconcile('keep')}>Keep my wording</Btn></div></details>:' Review the current request before writing a new reply.'}</div>}
  {(write||draft)&&<div className="row replytools">{canAsk&&<button className="draft-geni" onClick={()=>draft?ask('Help with my draft',{intent:'revise',mailId:m.id}):makeDraft()}><Orb s={19}/>{draft?'Improve draft':'Draft with Geni'}</button>}<div className="grow"/><Btn kind="primary" disabled={!draft.trim()||!!staleDraft} onClick={()=>show(channel?'post':'send',{kind,channel,mailId:m.id,text:draft,account:m.account})}>{kind==='jira'?'Review comment':'Review reply'}<I n="arrowRight" s={14}/></Btn></div>}
  </div></div>
  </>

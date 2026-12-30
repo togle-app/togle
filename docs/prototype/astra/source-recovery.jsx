@@ -1,6 +1,8 @@
 import React,{useState,useEffect,useRef} from 'react'
 import {accounts} from './model'
 import {inspect,roles,iconFor} from './mcp'
+import {sourceStatus} from './check-status.js'
+import {sourceOwner,signInSource} from './source-recovery.js'
 import {useDesk,Btn,I,Modal,ToolMark} from './ui'
 import {replacementChoices,replaceMailbox,accountTerminal,recoveryTarget,sameTerminal,terminalEvents,inspectTerminal,linkedMailbox,mailboxChoices,chooseMailbox,retrySource,changedConnection,previewSetup,setupPending} from './source-recovery.js'
 
@@ -61,6 +63,8 @@ export function SourceNotice({account,kind,compact=false,center=false,stale=fals
  const name=title(account,kind)
  const host=s.devices[s.bindings[account]?.[kind]?.host]?.name
  const selected=pc&&linkedMailbox(s,device,t)
+ const last=sourceStatus(s,device,account,kind)
+ const when=last?.count==null?'Never checked successfully':'Last successful read · '+last.updated
  const pick=pc&&t.appOnly&&!selected
  const chooseLink=()=>{choose(false);clearError()}
  const message=r.issue==='offline'?(host||'Computer')+' is offline.':
@@ -76,25 +80,25 @@ export function SourceNotice({account,kind,compact=false,center=false,stale=fals
   {center&&<h2>{pick?'Choose your Gmail account':selected?'Confirm your mailbox':r.issue==='offline'?'Computer offline':roles[kind]+' unavailable'}</h2>}
   {center&&pick?<MailboxPicker target={t} heading={false} onChoose={chooseLink}/>:
    !(compact&&pick)&&<div className="source-reason">{message}</div>}
-  {center&&t&&!pick&&<div className="source-owner"><ToolMark name={t.cli} s={20}/><div><b>{t.cli} · {host}</b><small>{t.tool} · {t.profile}</small></div></div>}
+  {!pick&&<small className="source-when">{when}</small>}
   <div className="source-actions">
    {pc?<>{pick&&!center&&<Btn kind="text" onClick={()=>choose(!choosing)} aria-expanded={choosing}>Choose mailbox</Btn>}
-    <Btn kind={center&&!pick?'primary':'text'} icon="terminal" onClick={()=>show('sourceTerminal',{target:t,previous:dialog})}>Open terminal</Btn>
-    {!pick&&<Btn kind={center?'outline':'text'} icon="retry" onClick={retry}>Retry</Btn>}
+    <Btn kind={center&&!pick&&!stale&&!selected?'primary':'text'} icon="terminal" onClick={()=>show('sourceTerminal',{target:t,previous:dialog})}>Open terminal</Btn>
+    {!pick&&(stale||selected||!center||details)&&<Btn kind={center&&(stale||selected)?'primary':'text'} icon="retry" onClick={retry}>Retry</Btn>}
     {!(compact&&pick)&&<Btn kind="text" aria-expanded={details} onClick={()=>setDetails(!details)}>Details</Btn>}
     {center&&selected&&<Btn kind="text" onClick={()=>choose(!choosing)}>Change mailbox</Btn>}</>:
     <Btn kind="text" icon={r.issue==='offline'?'monitor':'plug'} onClick={review}>{r.issue==='offline'?'View device':device==='phone'?'Shared connections':t?'Review on '+host:'Manage connections'}</Btn>}
   </div>
   {choosing&&pc&&t.appOnly&&<MailboxPicker target={t} onChoose={chooseLink}/>}
   {details&&pc&&<div className="source-facts">
-   <b>{t.cli} · {host}</b>
+   <b>{t.cli} · {host} · {t.tool}</b>
    <span>{t.profile} · {t.project}</span>
    <span>Checks and terminal history stay with the {accounts[t.account].name} {kind==='cal'?'Calendar':'Inbox'} agent.</span>
    {t.appOnly&&<span>Only the mailbox you select can be checked.</span>}
    {!center&&selected&&<Btn kind="text" onClick={()=>choose(!choosing)}>Change mailbox</Btn>}
   </div>}
   {error&&<div className="source-retry-error" role="alert">{error}</div>}
-  {center&&pc&&<Btn kind="text" onClick={()=>show('agentRoute',{account,kind})}>Manage connection</Btn>}
+  {center&&pc&&details&&<Btn kind="text" onClick={()=>show('agentRoute',{account,kind})}>Manage connection</Btn>}
  </section>
 }
 
@@ -110,7 +114,9 @@ export function UnavailableSources({routes}){
 // The modal is a view over the existing agent. Its events and check state
 // live with the account, independently of the entry point and modal lifetime.
 export function SourceTerminal({target,previous}){
- const {s,device,close,change,show}=useDesk()
+ const {s,device,close,change,show,notify}=useDesk()
+ const [wrongAccount,useOther]=useState(false)
+ const [failure,fail]=useState('')
  const t=sameTerminal(s,device,target)&&accountTerminal(s,device,target.account,target.kind)
  const [other,help]=useState(false)
  const [choosing,choose]=useState(false)
@@ -128,6 +134,16 @@ export function SourceTerminal({target,previous}){
  const setup=setupPending(s,device,t)
  const address=linkedMailbox(s,device,t)
  const auth=t.issue==='expired'
+ const expected=sourceOwner(s,device,t)
+ function connect(){
+  help(false)
+  clearError()
+  const selected=wrongAccount?{...expected,providerId:'other-account'}:expected
+  if(!auth){if(!change(d=>previewSetup(d,device,t,selected)))fail(changedConnection);return}
+  const result=change(d=>signInSource(d,device,t,selected))
+  fail(result.error||'')
+  if(result.ok){back();notify(area+' checked · '+expected.address+' · Read only')}
+ }
  const pick=t.appOnly&&!address
  const throughTogle=t.appOnly||!!t.link
  const commandHint=t.cli==='Codex'&&!throughTogle?'/mcp':'status'
@@ -160,6 +176,7 @@ export function SourceTerminal({target,previous}){
     <div className={line.status.startsWith('No direct')?'console-soft':/Sign-in|unavailable|failed|Choose/.test(line.status)?'console-issue':'console-ok'}>{line.tool?line.tool+' · ':roles[line.kind]+' · '}{line.status}</div>
    </div>)}
    {address&&<div className="console-ok">Gmail · {address}</div>}
+   {expected&&!address&&<div className="console-soft">{auth?'Sign in with '+expected.provider:t.tool} · {expected.address}</div>}
    {setup&&!t.appOnly&&<div className="console-ok">Read access available · Retry to verify</div>}
    <div className="console-soft">{other?'Try '+commandHint+' or clear in this preview.':throughTogle?'Togle checks Gmail with read-only access.':t.cli==='Codex'?'Type /mcp to see available tools.':'Type status to inspect the connection.'}</div>
   </div>
@@ -169,8 +186,12 @@ export function SourceTerminal({target,previous}){
   <Btn icon="plug" kind="soft" onClick={()=>run(commandHint)}>{throughTogle?'Check connection':'Check MCP'}</Btn>
   {t.link&&!t.issue&&<Btn kind="text" onClick={()=>show('mailboxChange',{target:t,previous:{name:'sourceTerminal',target:t,previous}})}>Change mailbox</Btn>}
   {t.appOnly&&address&&<Btn kind="text" onClick={()=>choose(!choosing)}>Change mailbox</Btn>}
-  {!t.appOnly&&!setup&&(auth||t.issue==='missing')&&<Btn kind="outline" onClick={()=>{help(false);clearError();change(d=>previewSetup(d,device,t))}}>{auth?'Simulate sign-in':'Simulate enabling tool'}</Btn>}
+  {!t.appOnly&&!setup&&(auth||t.issue==='missing')&&<Btn kind="outline" onClick={connect}>{auth?'Simulate sign-in':'Simulate enabling tool'}</Btn>}
  </div>
+ {expected&&auth&&!setup&&<details className="rmp-info"><summary>Preview another {expected.provider} account</summary>
+  <label><input type="checkbox" checked={wrongAccount} onChange={e=>{useOther(e.target.checked);fail('')}}/> Sign in with a different account</label>
+ </details>}
+ {failure&&<div role="alert" className="source-retry-error">{failure}</div>}
  {(pick||choosing)&&t.appOnly&&<MailboxPicker target={t} onChoose={()=>{choose(false);clearError()}}/>}
  {error&&<div role="alert" className="source-retry-error">{error}</div>}
  <small className="source-privacy">Back hides this agent and keeps its history. {throughTogle&&'Changing permissions or reopening this chat outside Togle can give it more access. '}Sample data only.</small>

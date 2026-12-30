@@ -178,7 +178,7 @@ function Profiles({host,open}){
  {locked&&<p>{device==='phone'?'Manage profiles from the desktop.':'Reconnect the computer to edit its profiles.'}</p>}
  {draft?<div className="block rows">
  <h3>{draft.id?'Edit profile':'Add agent profile'}</h3>
- {!draft.id&&<><Pick title="Agent" value={draft.tool} options={['Codex','Claude Code','Antigravity','Custom CLI']} set={tool=>edit({...draft,tool})}/>
+ {!draft.id&&<><Pick title="Agent" value={draft.tool} options={['Codex','Claude Code','Antigravity','Grok Build','Hermes','OpenCode','Custom CLI']} set={tool=>edit({...draft,tool})}/>
  <Pick title="Account" value={draft.account} options={[['work','Work'],['personal','Personal']]} set={account=>edit({...draft,account})}/></>}
  <Field title="Profile name"><input aria-label="Profile name" placeholder="e.g. Work 2" value={draft.label} maxLength={45} onChange={e=>edit({...draft,label:e.target.value})}/></Field>
  {draft.tool==='Custom CLI'&&<Field title="Launch command"><input aria-label="Launch command" placeholder="my-agent" value={draft.command||''} onChange={e=>edit({...draft,command:e.target.value})}/></Field>}

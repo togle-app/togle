@@ -3,7 +3,7 @@ import {workIntent} from './automatic-tasks.js'
 export const commandList=[
  ['activity','Show active work, scheduled jobs and waiting questions'],
  ['updates','Filter sessions by project, host, tool or status','Storefront'],
- ['goal','Plan work with two agents','Check the checkout form'],
+ ['team','Create a team','Build a checkout page with a reviewer','desktop'],
  ['suggested','Review task suggestions and their sources'],
  ['scheduled','Show schedules and their run history'],
  ['tasks','Open Tasks'],['agents','Browse terminal sessions'],['inbox','Open Inbox'],['meetings','Open Calendar'],
@@ -83,7 +83,7 @@ export function normalCommand(text,device){
  if(['agents','inbox','meetings'].includes(cmd))return {kind:'page',page:cmd}
  if(['tasks','all','suggested','scheduled'].includes(cmd))return {kind:'page',page:'tasks',extra:{taskTab:cmd==='tasks'?'all':cmd,host:'all',taskQuery:'',detail:false}}
  if(cmd==='schedule-agent')return {kind:'job',text:arg}
- if(cmd==='goal')return arg?null:{kind:'planner'}
+ if(cmd==='goal'||cmd==='team')return arg?null:{kind:'team'}
  if(cmd==='checks'&&['','daily','hourly','off'].includes(arg.toLowerCase()))return {kind:'checks',cadence:arg.toLowerCase()||undefined}
  if(cmd==='clear')return {kind:'clear'}
  if(cmd==='activity')return {kind:'answer',intent:'work'}

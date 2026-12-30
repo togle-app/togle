@@ -3,11 +3,12 @@ import {interrupt} from './continuation.js'
 import {seedRules} from './project-rules.js'
 // All trials get a new copy of the same model used by Design. Fixtures only
 // establish the starting condition. The normal UI still performs each action.
-import {seed,agentPane,setPhoneGrant,newSession} from './model.js'
+import {seed,agentPane,setPhoneGrant,newSession,openMailbox} from './model.js'
 import {agentView,accountRecipients,postAccountQuestion,bind,unbind,threadRef,prepareBrief,postThread,shareBrief,briefStatus} from './mcp.js'
 import {chooseMailbox,recoveryTarget,retrySource} from './source-recovery.js'
 import {watchRelease,finishRelease} from './attention.js'
-import {recordTalk,settleTalk,writePrompt,reloadTalk,keepReplyAddress} from './terminal-talk.js'
+import {recordTalk,settleTalk,writePrompt,reloadTalk,keepReplyAddress,withdrawUnread,previewNotice,offerMail} from './terminal-talk.js'
+import {checkPlan,startCheck,settleChecks} from './work-evidence.js'
 import {markDue} from './follow-up.js'
 import {setReplyDraft} from './release-drafts.js'
 import {startMeeting,finishMeeting} from './live.js'
@@ -18,6 +19,20 @@ import {applySourceCheck,reviewSourceCheck} from './check-status.js'
 import {changeMembership,planAction,signIn} from './access.js'
 import {newPlan,setSync} from './plans.js'
 import {jobZone} from './scheduled-job.js'
+import {beginDevUpdate,advanceDevUpdate} from './dev-update.js'
+import {closeForUpdate,reopenRecipient} from './session-recovery.js'
+import {leadExample} from './terminal-talk.js'
+
+function saveInboxTeam(s,withDraft=false){
+ const id=saveRoom(s,'desk',{name:'Togle',topic:'Inbox and app improvements',members:['lead','review','open','stu'],
+  roles:{lead:'Lead',review:'Design reviewer',open:'App engineer',stu:'Backend engineer'},
+  levels:{lead:0,review:0,open:1,stu:1},reply:'lead'},'togle')
+ if(!id)return false
+ const r=s.rooms.find(t=>t.id===id)
+ r.highlights=true
+ if(withDraft)s.drafts['desk:room:'+id+':'+r.version+':message']='Improve the Inbox experience, discuss it with Design Reviewer, implement it with Opensource and Stu, and test everything.'
+ return true
+}
 
 function library(s){
  for(const [mailId,text] of [['launch','Summarize the launch review request'],['chat-launch','Which screen should Sofia use?']]){
@@ -32,6 +47,14 @@ function library(s){
 }
 function extraTask(s){
  s.tasks.push({id:'checkout-copy',account:'work',host:'pc',status:'todo',title:'Proofread the checkout summary',prompt:'Check the revised labels.',time:'now'})
+}
+function demoCheck(s,outcome){
+ fixtures.demoReviewer(s)
+ const source={mailId:'chat-launch'},profile='work-codex'
+ const plan=checkPlan(s,'desk',source,profile)
+ if(!plan||!startCheck(s,'desk',source,profile,plan.token,outcome,0))return false
+ settleChecks(s,1600)
+ return true
 }
 export const fixtures={
  setupLogin:s=>{s.profiles.find(p=>p.id==='personal-codex').needsLogin=true},
@@ -83,10 +106,30 @@ export const fixtures={
   fixtures.terminalTeam(s)
   const reviewer=sessionById(s,'reviewer')
   reviewer.project=agentPane(reviewer).cwd='storefront'
+  openMailbox(reviewer,'connected')
   writePrompt(s,'desk:store:root','Check the dates before replying to Maya.')
   recordTalk(s,{from:'reviewer',to:'store',id:'csv-review',request:'Which date should the export use?',reply:'Use the report’s local date.'},0)
   recordTalk(s,{from:'release',to:'store',id:'csv-test',request:'Can I confirm staging in the release notes?',reply:'Only the local tests passed. Wait for staging.'},0)
   s.deliveryExample='race'
+ },
+ demoReviewer:s=>{
+  const x=newSession('demo-reviewer','Demo reviewer','pc','Codex','work','web',undefined,'work-codex',s)
+  x.promptState='empty'
+  s.sessions.push(x)
+ },
+ demoFailed:s=>demoCheck(s,'fail'),
+ demoWaiting:s=>demoCheck(s,'question'),
+ demoInterrupted:s=>{
+  if(!demoCheck(s,'question'))return false
+  const x=sessionById(s,'demo-reviewer')
+  x.channelMode='checking'
+  return !!recordTalk(s,{id:'screen-copy',from:'store',to:x.id,request:'Is this the live site?',reply:'The request is for the local demo only.'},0)
+ },
+ accountOverview:s=>{
+  s.profiles.find(p=>p.id==='work-codex').signIn={email:'alex@northstar.example',workspace:'Northstar'}
+  s.profiles.find(p=>p.id==='work-claude').signIn={email:'alex@agency.example',workspace:'Agency'}
+  s.sessions.push(newSession('personal-note','Trip options','pc','Codex','personal','experiments',undefined,'personal-codex',s))
+  setPhoneGrant(s,'desk','vps','usage',false)
  },
  terminalProfiles:s=>{
   fixtures.terminalTeam(s)
@@ -107,6 +150,120 @@ export const fixtures={
   s.deliveryExample='pull'
   settleTalk(s,500)
  },
+ terminalQuiet:s=>{
+  fixtures.terminalIncoming(s)
+  const receiver=sessionById(s,'store')
+  // This particular sample has an authenticated adapter and a responding
+  // recipient. The pending-only case never assumes either from a CLI name.
+  Object.assign(receiver,{quietBridge:true,checkEditor:true})
+  if(!previewNotice(s,receiver.id))return
+  s.deliveryExample='quiet'
+  receiver.channelMode='checking'
+  receiver.clearAfter=Date.now()+900
+ },
+ terminalFork:s=>{
+  const parent=newSession('app','Togle Opensource','pc','Codex','work','togle',undefined,'work-codex',s)
+  parent.providerThread='original-42'
+  parent.launch='verified-launch'
+  s.sessions=[parent]
+  s.tasks=[]
+  writePrompt(s,'desk:app:'+agentPane(parent).id,'Keep this draft in the original.')
+  s.forkHistory=[{id:'history-53',thread:'fork-53',parent:'original-42',title:parent.title,
+   writerLaunch:parent.launch,ownTitle:'Input review',
+   host:'pc',account:'work',project:'togle',tool:'Codex',profile:'work-codex',tabs:[],readOnly:true,time:'22:24',
+   events:[
+    {id:'old',origin:'person',inherited:true,text:'Check how the Inbox team handles messages.'},
+    {id:'q1',origin:'person',text:'What happens if a teammate sends work while I’m typing?'},
+    {id:'a1',origin:'agent',text:'Your draft stays in the editor. The assignment waits until you send or clear the draft. Other teammates can keep working.'},
+    {id:'system-1',origin:'togle-wake',text:'Togle: new agent messages. Read them with check_messages.'},
+   ]}]
+ },
+ terminalContinue:s=>{
+  // Three independent local sessions. Two were closed before Codex saved
+  // any conversation. The lead has already continued its own session.
+  const lead=newSession('lead','Market & Design','pc','Claude Code','work','togle',undefined,'local-claude',s)
+  const app=newSession('app','Togle Opensource','pc','Codex','work','togle',undefined,'work-codex',s)
+  s.profiles.find(p=>p.id==='work-codex').label='Desktop'
+  s.profiles.push({id:'studio-codex',host:'pc',account:'work',tool:'Codex',label:'Studio',mail:'connected'})
+  const studio=newSession('studio','Togle Stu','pc','Codex','work','togle',undefined,'studio-codex',s)
+  s.sessions=[app,studio,lead]
+  s.tasks=[]
+  for(const x of [app,studio])Object.assign(x,{conversation:'first',channelMode:'checking',checkEditor:true,promptState:'empty'})
+  recordTalk(s,{id:'app-review',from:lead.id,to:app.id,request:'Which desktop build did you test?',reply:'I checked the desktop on build 1.5.'},0)
+  recordTalk(s,{id:'studio-review',from:lead.id,to:studio.id,request:'Did the host receive the message?',reply:'The host saved the message. The agent has not read it yet.'},0)
+  recordTalk(s,{id:'app-draft',from:lead.id,to:app.id,request:'Did the draft survive?',reply:'The unsent draft is still in the same session.'},1)
+  recordTalk(s,{id:'app-status',from:lead.id,to:app.id,request:'What happens if I click again?',reply:'The same session opens without a second process.'},2)
+  recordTalk(s,{id:'app-receipt',from:lead.id,to:app.id,request:'Did any message run twice?',reply:'Each of the four messages arrived once.'},3)
+  s.prefs.desk.checked=true
+  beginDevUpdate(s,'desk',0,'success',0)
+  advanceDevUpdate(s,700)
+  advanceDevUpdate(s,1600)
+  reopenRecipient(s,'desk',lead.id)
+  settleTalk(s,1700)
+ },
+ terminalRecover:s=>{
+  s.profiles.push({id:'company-codex',host:'pc',account:'work',tool:'Codex',label:'Company',mail:'connected'})
+  const x=newSession('delivery','Togle Stu - Delivery','pc','Codex','work','togle','receipt-check','company-codex',s)
+  const team=newSession('app','Togle Opensource - Continue','pc','Codex','work','togle',undefined,'work-codex',s)
+  const task={id:x.taskId,agent:x.id,host:x.host,account:x.account,status:'ready',title:'Check message delivery',
+   prompt:'Verify that a saved message arrives only once after reconnecting.',
+   answer:'I checked the reconnect. All five messages arrived once.',time:'12 min ago'}
+  s.sessions=[x,team]
+  s.tasks=[task]
+  s.earlier=[]
+  agentPane(x).log.push({cmd:task.prompt,lines:[task.answer]})
+  writePrompt(s,'desk:delivery:root','Share the results with me first.')
+  closeForUpdate(s,x)
+  // The archived index is not a separate session. These are opaque,
+  // simulated results of the host's check, never transcript matching in JS.
+  x.recovery={state:'verified',session:x.id,taskId:x.taskId,thread:'saved-delivery',copy:'earlier-delivery',version:1}
+ },
+ terminalAmbiguous:s=>{
+  fixtures.terminalRecover(s)
+  const [x]=s.sessions
+  x.recovery={state:'ambiguous'}
+  // Only the messages in Togle's own record are safe to show.
+  agentPane(x).log[0].lines=['The reply could not be verified.']
+  delete s.tasks[0].answer
+  s.tasks[0].status='waiting'
+ },
+ terminalRestore:s=>{
+  fixtures.terminalContinue(s)
+  writePrompt(s,'desk:studio:root','Review the result with me first.')
+  for(const q of s.talkLog)withdrawUnread(s,q.id,q.to)
+  for(const x of s.sessions.slice(0,2))x.archived=true
+  settleTalk(s,1800)
+ },
+ terminalReopen:s=>{
+  const x=newSession('reviewer','Reviewer','pc','Codex','work','storefront',undefined,'work-codex',s)
+  Object.assign(x,{channelMode:'checking',checkEditor:true,promptState:'empty',closed:true})
+  s.sessions.push(x)
+  s.talkHold={...s.talkHold,[x.id]:'interrupted'}
+  s.deliveryExample='reopen'
+  recordTalk(s,{id:'saved-check',from:'store',to:x.id,request:'Which build did the local tests cover?',reply:'The local tests covered 3bf18a2.'},0)
+ },
+ terminalWithdrawn:s=>{
+  fixtures.terminalReopen(s)
+  const prior=sessionById(s,'reviewer')
+  withdrawUnread(s,'saved-check',prior.id)
+  prior.archived=true
+  s.sessions.push(newSession('reviewer-new','Reviewer','pc','Codex','work','storefront',undefined,'work-codex',s))
+  s.deliveryExample='withdrawn'
+ },
+ terminalPaused:s=>{
+  fixtures.terminalReopen(s)
+  const x=sessionById(s,'reviewer')
+  delete x.closed
+  x.channelMode='pull'
+  s.deliveryExample='paused'
+ },
+ terminalHumanResume:s=>{
+  fixtures.terminalPaused(s)
+  const x=sessionById(s,'reviewer')
+  x.channelMode='checking'
+  s.deliveryExample='human-resume'
+  recordTalk(s,{id:'saved-followup',from:'web',to:x.id,request:'Is this a staging result?',reply:'No. Staging is still unconfirmed.'},1)
+ },
  terminalStalled:s=>{
   const x=newSession('reviewer','Reviewer','pc','Claude Code','work','storefront',undefined,'local-claude',s)
   Object.assign(x,{channelMode:'checking',checkEditor:true,promptState:'unknown'})
@@ -118,6 +275,28 @@ export const fixtures={
    ['Which label needs another look?','Check the long German label.']
   ]
   for(const [i,[request,reply]] of questions.entries())recordTalk(s,{id:'layout-'+i,from:'store',to:x.id,request,reply},0)
+  settleTalk(s,500)
+ },
+ terminalPickup:s=>{
+  fixtures.terminalTeam(s)
+  const receiver=sessionById(s,'reviewer')
+  receiver.channelMode='pull'
+  receiver.promptState='empty'
+  const sent=Date.now()-3*24*60*60*1000
+  recordTalk(s,{id:'weekend-layout',from:'store',to:receiver.id,request:'Check the checkout total on a narrow screen.',reply:'The total wraps at 360 px.'},sent)
+  // The receiving computer reserved the request. The connection dropped
+  // before its adapter could report whether the tool result arrived.
+  if(!offerMail(s,receiver.id))return false
+  s.live.vps=false
+  s.deliveryExample='pickup'
+  settleTalk(s,sent+500)
+ },
+ terminalIdle:s=>{
+  fixtures.terminalTeam(s)
+  for(const id of ['store','reviewer'])sessionById(s,id).channelMode='pull'
+  recordTalk(s,{id:'check-width',from:'store',to:'reviewer',request:'What width did you check?',reply:'I checked 360 px.'},0)
+  recordTalk(s,{id:'check-build',from:'reviewer',to:'store',request:'Which build should I use?',reply:'Check build 3bf18a2.'},0)
+  s.deliveryExample='idle'
   settleTalk(s,500)
  },
  terminalUnknown:s=>{
@@ -156,9 +335,108 @@ export const fixtures={
   reloadTalk(s)
   s.deliveryExample='recovery'
  },
+ teamTogle:s=>{
+  fixtures.directTeam(s)
+  for(const [id,title,tool] of [['lead','Market & Design','Codex'],['review','Design Reviewer','Claude Code'],['open','Togle Open','Codex'],['stu','Togle Stu','Codex']]){
+   const x=newSession(id,title,'pc',tool,'work','togle',undefined,tool==='Codex'?'work-codex':'local-claude',s)
+   if(!x)return false
+   // The example directory knows these short and full session labels.
+   if(id==='open')x.teamAliases=['Togle Opensource','Togle Opensource - Continue']
+   if(id==='stu')x.teamAliases=['Stu','Togle Stu - Delivery']
+   x.channelMode='checking'
+   s.sessions.push(x)
+  }
+  s.teamExample=true
+ },
+ teamDirectory:s=>{
+  if(fixtures.teamTogle(s)===false)return false
+  for(const x of s.sessions.filter(x=>x.teamAliases)){
+   const title=x.teamAliases.at(-1)
+   delete x.teamAliases
+   x.title=title
+  }
+ },
+ teamLayoutIssue:s=>{
+  if(fixtures.teamDirectory(s)===false)return false
+  s.teamLayoutIssue=true
+ },
+ teamInbox:s=>{
+  if(fixtures.teamDirectory(s)===false)return false
+  return saveInboxTeam(s)
+ },
+ teamWorkerDraft:s=>{
+  if(fixtures.teamDirectory(s)===false||!saveInboxTeam(s,true))return false
+  const x=sessionById(s,'open')
+  writePrompt(s,'desk:open:'+agentPane(x).id,'Keep my notes for tomorrow.')
+ },
+ teamInboxRemote:s=>{
+  const local=seed('local')
+  if(fixtures.teamDirectory(local)===false)return false
+  const worker=newSession('stu','Togle Stu - Delivery','vps','Codex','work','togle',undefined,'work-codex-remote',s)
+  if(!worker)return false
+  worker.channelMode='checking'
+  s.sessions.push(...local.sessions.filter(x=>['lead','review','open'].includes(x.id)),worker)
+  s.teamExample=true
+  return saveInboxTeam(s,true)
+ },
+ teamChoices:s=>{
+  if(fixtures.teamDirectory(s)===false)return false
+  const other=newSession('stu2','Stu','pc','Codex','personal','experiments',undefined,'personal-codex',s)
+  if(!other)return false
+  other.channelMode='checking'
+  s.sessions.push(other)
+ },
+ teamMemberships:s=>{
+  if(!fixtures.localTeam(s))return false
+  const r=s.rooms.find(t=>t.id==='release')
+  return saveRoom(s,'desk',{...r,levels:{planner:1,store:0,api:2},roles:{...r.roles,store:'Lead'},prompts:{},reply:'store'},r.id)
+ },
+ terminalLevels:s=>{
+  fixtures.terminalTeam(s)
+  s.deliveryExample='levels'
+  const team=s.rooms.find(t=>t.id==='checks')
+  if(!team||!saveRoom(s,'desk',{...team,roles:{store:'Engineer',release:'Lead',reviewer:'Reviewer',api:'Test engineer',web:'Designer'},
+   levels:{store:1,release:0,api:2,reviewer:1,web:2},reply:'release',prompts:{}},team.id))return false
+  recordTalk(s,{action:'discuss',from:'store',to:'reviewer',request:'Can an older build prove this release is safe?',
+   reply:'No. The staging result needs to match the current build.'},0)
+  settleTalk(s,1000)
+  settleTalk(s,5000)
+  writePrompt(s,'desk:store:root','Ask Reviewer to check staging for 3bf18a2.')
+ },
+ terminalLeader:s=>{
+  fixtures.terminalTeam(s)
+  const tests=newSession('tests','Local tests','pc','Claude Code','work','storefront',undefined,'local-claude',s)
+  tests.channelMode='checking'
+  s.sessions.push(tests)
+  const team=s.rooms.find(t=>t.id==='checks')
+  if(!team||!saveRoom(s,'desk',{...team,members:['store','tests','reviewer'],prompts:{}},team.id))return false
+  s.deliveryExample='leader'
+  const review=sessionPermissionReview(s,'desk','store','leader')
+  if(!review||!beginSessionPermission(s,'desk',review)||!enableSessionPermission(s,'desk',review))return false
+  writePrompt(s,'desk:store:root',leadExample)
+ },
+ terminalProviders:s=>{
+  s.deliveryExample='providers'
+  s.profiles.push({id:'remote-grok',host:'vps',account:'work',tool:'Grok Build',label:'Grok',mail:'connected'},
+   {id:'local-hermes',host:'pc',account:'work',tool:'Hermes',label:'Hermes',mail:'connecting'},
+   {id:'local-opencode',host:'pc',account:'work',tool:'OpenCode',label:'OpenCode',mail:'failed'})
+  s.profiles.find(p=>p.id==='remote-antigravity').mail='connected'
+  for(const [id,title,host,tool] of [
+   ['layout','Layout review','vps','Antigravity'],['earlier-layout','Layout archive','vps','Antigravity'],
+   ['grok','Build review','vps','Grok Build'],['hermes','Notes','pc','Hermes'],['opencode','Web checks','pc','OpenCode']
+  ]){
+   const x=newSession(id,title,host,tool,'work','storefront',undefined,undefined,s)
+   if(id==='earlier-layout')openMailbox(x,'legacy')
+   s.sessions.push(x)
+  }
+ },
  terminalTeam:s=>{
+  s.sampleAction='assign'
   const x=newSession('reviewer','Reviewer','vps','Claude Code','work','togle',undefined,'work-claude',s)
   s.sessions.push(x)
+  if(!saveRoom(s,'desk',{name:'checks',members:['store','reviewer','release','api','web'],reply:'store',
+   roles:{store:'Lead',reviewer:'Reviewer',release:'Writer',api:'Test engineer',web:'Designer'},levels:{store:0}},'checks'))return false
+  s.teamScope={store:'checks'}
   // Explicitly model participating CLIs checking the channel. The design
   // cannot infer this capability from a product or a tool name alone.
   s.simulateChecking=true
@@ -176,8 +454,8 @@ export const fixtures={
   email.appOnly=true
   // Two connected Gmail links. No choice inferred from list order.
   email.links=[
-   {id:'secondary',address:'alex.team@example.net',source:email.source,items:[]},
-   {id:'primary',address:'alex.m@example.net',source:email.source,items:structuredClone(s.data[email.source])}
+   {id:'secondary',providerId:'google-team',mailboxId:'personal/mail/team',address:'alex.team@example.net',source:email.source,items:[]},
+   {id:'primary',providerId:'google-42',mailboxId:email.source,address:'alex.m@example.net',source:email.source,items:structuredClone(s.data[email.source])}
   ]
  },
  splitInbox:s=>{
@@ -195,7 +473,10 @@ export const fixtures={
   s.agents.find(a=>a.id==='home').tools.mail.issue='expired'
  },
  partialMail:s=>{s.agents.find(a=>a.id==='home').tools.mail.issue='missing'},
- calendarAccess:s=>{s.agents.find(a=>a.id==='home').tools.cal.issue='expired'},
+ calendarAccess:s=>{
+  const tool=s.agents.find(a=>a.id==='home').tools.cal
+  tool.issue='expired'
+ },
  freeGuest:s=>{s.liveAI=null;signIn(s,'desk',false)},
  directTeam:s=>{
   fixtures.freeGuest(s)
@@ -208,9 +489,9 @@ export const fixtures={
   fixtures.directTeam(s)
   const x=newSession('planner','Product','pc','Claude Code','work','storefront',undefined,'local-claude',s)
   s.sessions.push(x)
-  saveRoom(s,'desk',{name:'website',topic:'Landing page copy',members:['store'],roles:{store:'Reviewer'}},'website')
+  saveRoom(s,'desk',{name:'website',topic:'Landing page copy',members:['store'],levels:{store:2},roles:{store:'Reviewer'}},'website')
   return saveRoom(s,'desk',{name:'release',topic:'Check the CSV export and staging results before Maya’s call',
-   members:['planner','store','api'],roles:{planner:'Product manager',store:'Engineer',api:'Reviewer'},reply:'planner'},'release')
+   members:['planner','store','api'],levels:{planner:0,store:1,api:2},roles:{planner:'Product manager',store:'Engineer',api:'Reviewer'},reply:'planner'},'release')
  },
  teamHistory:s=>{
   if(!fixtures.localTeam(s))return false

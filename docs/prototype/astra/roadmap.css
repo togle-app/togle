@@ -2,6 +2,10 @@
 .rmp-card,.rmp-status,.rmp-list{border:1px solid var(--line);border-radius:13px;background:var(--paper)}
 .rmp-card,.rmp-status{display:flex;align-items:flex-start;gap:10px;padding:16px}
 .rmp-card{flex-direction:column}
+.rmp-card.dev-progress{border:0;padding:0;background:transparent}
+.dev-progress .rmp-info select{max-width:100%}
+.dev-saved>.row{padding:10px 0;gap:12px;border-top:1px solid var(--line)}
+.dev-saved small{display:block;margin-top:3px;color:var(--muted);line-height:1.45}
 .rmp-card>:is(div,details,pre),.rmp-card .field,.rmp-modal textarea{width:100%;min-width:0}
 .rmp-status{background:var(--tint);color:var(--accent);gap:12px}
 .rmp-status>svg{margin-top:3px;flex:none}
@@ -30,7 +34,7 @@
 .rmp-checkout{background:#414fba;color:white;border-radius:10px;padding:12px;text-align:center;font-weight:600;font-size:13px;align-self:end}
 .room-who .btn+.btn{margin-left:0}
 .room-post p,.task-message,.suggestion p{user-select:text}
-.workspace .term-scroll.rmp-chat{background:var(--canvas);color:var(--ink);font-size:14px;line-height:1.65}
+.workspace .term-scroll.rmp-chat{color:var(--ink);font-size:14px;line-height:1.65}
 .rmp-chat>div{font-family:Inter,sans-serif;max-width:720px;margin:auto;overflow-wrap:anywhere;font-size:14px}
 .rmp-turn{margin-bottom:22px;white-space:pre-wrap}
 .rmp-turn p{padding:12px 16px;background:var(--tint);color:var(--ink);margin:16px 0 18px auto;width:fit-content;max-width:85%;border-radius:14px 14px 3px 14px}

@@ -1,4 +1,4 @@
-import {mailProof,proofStamp} from './work-evidence.js'
+import {checkable,mailProof,proofStamp,replyBasis} from './work-evidence.js'
 import {inboxItems} from './mcp.js'
 // Keep the evidence behind generated text when the editor changes, closes or reopens.
 // A refresh is explicit. Do not replace a user's changes in the background.
@@ -8,16 +8,17 @@ export function setReplyDraft(s,id,text,version,base){
   const ref=threadRef(s,'inbox',id)
   if(findThread(s,ref)||version!=null)logThread(s,ref,'draft','Reply draft started')
  }
- if(['csv','bug-218'].includes(id)){
+ if(checkable({id})){
   const m=inboxItems(s).find(item=>item.id===id)
   if(!text.trim()||!s.drafts[id]){
    delete s.draftEvidence?.[id]
    if(id==='csv')delete s.stagingRequest
   }
-  if(m&&text&&mailProof(s,m)?.draft===text){
+  if(m&&text.trim()&&!s.drafts[id]?.trim()){
    if(id==='csv')delete s.stagingRequest
-   ;(s.draftEvidence??={})[id]=proofStamp(s,m,'desk')
+   ;(s.draftEvidence??={})[id]=replyBasis(s,m,'desk')
   }
+  if(!text.trim()||s.drafts[id]!==text)delete s.keptWording?.[id]
  }
  s.drafts[id]=text
  if(id!=='ship')return
@@ -36,10 +37,35 @@ export function restoreReplyDraft(s,id,previous){
  setReplyDraft(s,id,text,previous.release.draftVersion??null,previous.release.draftBase)
  if(previous.draftEvidence?.[id])(s.draftEvidence??={})[id]=previous.draftEvidence[id]
  else if(previous.viewer!=='phone')delete s.draftEvidence?.[id]
+ if(previous.keptWording?.[id])(s.keptWording??={})[id]=true
+ else delete s.keptWording?.[id]
  if(id==='csv'&&previous.viewer!=='phone'){
   if(previous.stagingRequest)s.stagingRequest=previous.stagingRequest
   else delete s.stagingRequest
  }
+}
+
+// Change only the exact passage from the earlier check. An edited or
+// ambiguous passage needs an explicit choice before anything is replaced.
+export function compareCheckedReply(s,m,device){
+ const proof=mailProof(s,m,device),draft=s.drafts[m.id]
+ if(!proof||!draft||device!=='desk')return null
+ const task=s.tasks.find(t=>t.account===m.account&&t.link===m.id)
+ const old=task?.earlierProofs?.findLast(p=>p.draft&&draft.includes(p.draft))
+ const exact=!!old&&draft.indexOf(old.draft)===draft.lastIndexOf(old.draft)
+ return {draft,exact,text:exact?draft.replace(old.draft,()=>proof.draft):proof.draft,
+  stamp:proofStamp(s,m,device),previous:s.draftEvidence?.[m.id]}
+}
+export function reconcileReply(s,id,choice,preview){
+ const m=inboxItems(s).find(row=>row.id===id)
+ const current=m&&compareCheckedReply(s,m,'desk')
+ if(!current||!preview||!['keep','refresh'].includes(choice)||
+   current.stamp!==preview.stamp||current.previous!==preview.previous||
+   current.text!==preview.text||current.draft!==preview.draft)return false
+ if(choice==='refresh')setReplyDraft(s,id,current.text)
+ else (s.keptWording??={})[id]=true
+ ;(s.draftEvidence??={})[id]=current.stamp
+ return true
 }
 
 // Update the generated paragraph only if it still appears exactly once.

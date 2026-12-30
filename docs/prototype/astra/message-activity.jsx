@@ -1,16 +1,18 @@
 import React,{useState} from 'react'
 import {I,ToolMark,useDesk} from './ui'
 import {accounts} from './model.js'
-import {recordTalk,answerUnconfirmed,interruptMessages,channelMode,previewNotice,sampleAgentCheck,canMessage,continueMessages,copyMessage,deliverNow,deliveryText,reloadTalk,resolveMessage,sessionMessages,stopMessage,waitReason,previewEditor} from './terminal-talk.js'
+import {ContinueSession} from './session-continue'
+import {recordTalk,answerUnconfirmed,interruptMessages,channelMode,sampleAgentCheck,canMessage,continueMessages,copyMessage,deliverNow,deliveryText,reloadTalk,resolveMessage,sessionMessages,stopMessage,waitReason,previewEditor,reconcileMail} from './terminal-talk.js'
 import {sessionById,sessionVisible} from './session-state.js'
+import {assignmentMode,workLabel} from './delegation.js'
 
-const waitLabel={busy:'Finishing a turn',paused:'Paused',draft:'Your draft goes first',editor:'Waiting for a clear prompt',notified:'Waiting for a read',unread:'Waiting for agent',offline:'Waiting for connection'}
+const waitLabel={closed:'Waiting for session',busy:'Finishing a turn',paused:'Paused after Stop',draft:'Your draft goes first',editor:'Waiting for a clear prompt',notified:'Waiting for confirmation',unread:'Waiting for next check',offline:'Waiting for connection',cancelling:'Cancel requested',confirming:'Checking delivery'}
 
 // Only show a personal delivery control when the person has something
 // outstanding. A normal CLI turn never becomes an agent conversation.
 export function MessageActivity({x,editing}) {
- const {s}=useDesk()
- const [which,show]=useState('')
+ const {s,v}=useDesk()
+ const [which,show]=useState(()=>v.openMail===x.id?'peers':'')
  const receipts=sessionMessages(s,x)
  const peers=receipts.filter(m=>!m.user)
  const personal=receipts.filter(m=>m.user)
@@ -28,18 +30,22 @@ function Channel({x,editing,rows,which,show,own=false}){
  const title=own?'Your messages':'Agent messages'
  const recovery=!own&&s.deliveryExample==='recovery'&&device==='desk'&&x.id==='store'
  const wait=rows.filter(m=>['queued','offline'].includes(m.state))
- const interrupted=rows.some(m=>m.state==='check'||m.state==='held')
+ const withdrawn=rows.some(m=>m.state==='withdrawn'&&!m.recovered)
+ const interrupted=withdrawn||rows.some(m=>m.state==='check'||m.state==='held')
  const running=rows.find(m=>m.state==='running')
  const local=!own&&wait.some(m=>m.to===x.id&&m.state==='queued')
- const held=!own&&s.talkHold?.[x.id]
- const draft=local&&!running&&wait.some(m=>m.to===x.id&&!m.keepDraft)&&(editing||s.draftHolds?.includes(x.id))
- const pull=local&&channelMode(x)==='pull'&&!running&&!held
+ const held=!own&&!x.closed&&s.talkHold?.[x.id]
+ const agentPreview=trial&&device==='desk'&&['pull','paused','idle','providers'].includes(s.deliveryExample)
+ const pull=local&&channelMode(x)==='pull'&&!running&&!held&&!x.closed&&!wait.some(m=>m.to===x.id&&m.offer)
+ const weekend=!own&&trial&&s.deliveryExample==='pickup'&&x.id==='store'&&rows.find(m=>m.id==='weekend-layout')
+ const draft=local&&!pull&&!x.closed&&!running&&wait.some(m=>m.to===x.id&&!m.keepDraft)&&(editing||s.draftHolds?.includes(x.id))
  const first=new Map()
  for(const row of wait)if(!first.has(row.to))first.set(row.to,row)
- const blocked=!own&&wait.some(m=>waitReason(s,m)==='editor')
+ const blocked=!own&&wait.map(m=>waitReason(s,m)).find(r=>['editor','closed','paused'].includes(r))
  const repair=local&&!held&&!draft&&trial&&s.deliveryExample==='stalled'&&device==='desk'&&x.checkEditor
- const hint=interrupted?'Check delivery':held?'Paused':draft?(editing?'Your draft goes first':device==='desk'?'Waiting for your phone draft':'Waiting for your desktop draft'):
-  blocked?wait.length+' waiting · Check terminal':
+ const savedCount=wait.filter(m=>m.to===x.id).length
+ const hint=withdrawn&&!running&&!wait.length?'Not delivered':interrupted?'Check delivery':held?'Paused after Stop'+(savedCount?' · '+savedCount+' waiting':''):draft?(editing?'Your draft goes first':device==='desk'?'Waiting for your phone draft':'Waiting for your desktop draft'):
+  blocked?waitLabel[blocked]:
   running?(!own&&running.to===x.id?'Working for '+running.sender:'Working'):wait.length?wait.length+' waiting':rows.length
  return <div className="delivery" onClick={e=>e.stopPropagation()} onKeyDown={e=>{if(e.key==='Escape'&&open){e.stopPropagation();expand(false)}}}>
   <button className={'peer-summary'+(interrupted||blocked?' attention':'')} aria-label={title}
@@ -58,8 +64,15 @@ function Channel({x,editing,rows,which,show,own=false}){
     return <div className="delivery-example" key={target.id}>
      <small>{reason==='editor'?'Saved for '+target.title+'. Togle can’t verify an empty prompt. Delivery resumes when it’s safe.':
       reason==='draft'?'A draft in '+target.title+' goes first.':reason==='busy'?target.title+' is finishing a turn.':
-      reason==='paused'?'Messages to '+target.title+' are paused.':target.title+' hasn’t read the saved messages yet.'}</small>
-     {open&&<button onClick={()=>go('agents',target.id,{terminalOnly:true,host:'all'})}>Open receiving session</button>}
+      reason==='closed'?'Saved for '+target.title+'. Continue the original session to deliver this message.':
+      reason==='paused'?'Work in '+target.title+' was stopped. Your message is saved.':
+      reason==='unread'?target.title+' can check messages during its next turn.':
+      reason==='cancelling'?'Waiting for '+target.title+' to confirm cancellation.':
+      target.title+' hasn’t confirmed receipt yet.'}</small>
+     {open&&<div className={reason==='closed'?'delivery-resume':'row'}>
+      {reason==='closed'&&device==='desk'&&<ContinueSession x={target}/>}
+      <button onClick={()=>go('agents',target.id,{terminalOnly:true,host:'all'})}>Open receiving session</button>
+     </div>}
     </div>
    })}
    {repair&&<div className="delivery-example">
@@ -68,15 +81,20 @@ function Channel({x,editing,rows,which,show,own=false}){
      <button onClick={()=>change(d=>previewEditor(d,x.id,'empty'))}>Simulate a clear prompt</button>}
    </div>}
    {pull&&<div className="delivery-example">
-    <small>Saved for {x.title}. Waiting for the agent to check its messages.</small>
-    {!draft&&trial&&device==='desk'&&s.deliveryExample==='pull'&&(wait.some(m=>m.to===x.id&&m.notified)?
-     <small>Wake signal sent in the example. Nothing has been read yet.</small>:
-     <button onClick={()=>change(d=>previewNotice(d,x.id))}>Simulate wake signal</button>)}
-    {trial&&device==='desk'&&s.deliveryExample==='pull'&&<button onClick={()=>change(d=>sampleAgentCheck(d,x.id))}>Simulate agent check</button>}
+    <small>{wait.some(m=>m.to===x.id&&m.notified)?
+     'Waiting for '+x.title+' to check its messages.':
+     'Saved for '+x.title+'. This session can check for messages when it’s active again.'}</small>
+    {agentPreview&&<button onClick={()=>change(d=>sampleAgentCheck(d,x.id))}>Simulate agent check</button>}
+   </div>}
+   {local&&x.closed&&<div className="delivery-example">
+    <small>This session is closed. The request is saved. The earlier stopped turn will stay stopped.</small>
+    {device!=='desk'&&<small>Continue it on {s.devices[x.host].name}.</small>}
    </div>}
    {held&&<div className="delivery-example">
-    <small>You stopped this turn. Write a message or continue here.</small>
-    <button onClick={()=>change(d=>continueMessages(d,device,x.id))}>Continue messages</button>
+    <small>You stopped a turn. Send a new prompt or choose Continue messages. The stopped work won’t restart.</small>
+    <div className="delivery-resume">
+     <button onClick={()=>change(d=>continueMessages(d,device,x.id))}>Continue messages</button>
+    </div>
    </div>}
    {!held&&draft&&!pull&&<div className="delivery-example">
     <small>Keep your draft and let the waiting agents take their turns.</small>
@@ -88,6 +106,22 @@ function Channel({x,editing,rows,which,show,own=false}){
      <button disabled={s.reloaded} onClick={()=>change(d=>{reloadTalk(d);d.reloaded=true})}>Restart sample host</button>
      <button onClick={()=>change(d=>{d.live.vps=true})}>Reconnect Remote PC</button>
     </div>
+   </div>}
+   {weekend&&!s.live.vps&&<div className="delivery-example">
+    <small>{s.reloaded?'Request restored. ':''}Remote PC is not connected. Saved 3 days ago.</small>
+    <small>{weekend.cancelAsked?'Reviewer may already have started. We’ll check before closing this request.':'Togle will check the original request when Remote PC reconnects.'}</small>
+    {device==='desk'&&<div className="row wrap">
+     <button disabled={s.reloaded} onClick={()=>change(d=>{reloadTalk(d);d.reloaded=true})}>Restart sample host</button>
+     <button onClick={()=>change(d=>{
+      d.live.vps=true
+      // Simulated authoritative answer from the original host. An ordinary
+      // network reconnect alone cannot establish that an attempt was unused.
+      const proof={id:weekend.id,to:weekend.to,offer:weekend.offer}
+      if(!reconcileMail(d,proof,'never-started'))return false
+      const y=sessionById(d,proof.to)
+      Object.assign(y,{quietBridge:true,channelMode:'checking',promptState:'empty',checkEditor:true})
+     })}>Reconnect Remote PC</button>
+    </div>}
    </div>}
    {rows.map((m,index)=>{
     const target=sessionById(s,m.to),sender=sessionById(s,m.from)
@@ -112,6 +146,14 @@ function Channel({x,editing,rows,which,show,own=false}){
       <small className={m.state}>{waitLabel[reason]||deliveryText(m)}</small>
      </div>
      {m.earlier?<small>{m.state==='done'?'Reply to an earlier request':'Earlier request · Text no longer in recent history'}</small>:<p>{m.request}</p>}
+     {m.assignment&&!m.earlier&&<small className="work-origin">{workLabel(m.assignment,
+      ['done','stopped'].includes(m.state)&&m.mode||assignmentMode(s,m.assignment))}</small>}
+     {m.action==='discuss'&&!m.earlier&&<small className="work-origin">Discussion only</small>}
+     {m.holdReason&&<small>{m.holdReason}</small>}
+     {m.clarification&&<div className="work-exchange">
+      <p><b>{m.target}</b> {m.clarification.question}</p>
+      <p><b>{m.sender}</b> {m.clarification.answer}</p>
+     </div>}
      {m.state==='done'&&<div className="channel-reply"><b>{m.target}</b>{m.reply}</div>}
      {trial&&m.state==='awaitingReply'&&s.deliveryExample==='late-reply'&&m.to===x.id&&device==='desk'&&
       <button onClick={()=>change(d=>answerUnconfirmed(d,m.id,x.id,'The Tokyo date matches the local CSV on build 3bf18a2.'))}>Simulate late reply</button>}
@@ -130,11 +172,12 @@ function Channel({x,editing,rows,which,show,own=false}){
        {again&&<button onClick={()=>confirm(m.id)}>Send again…</button>}</div>}
       {repeat==='blocked'&&<small>Check the original session and finish the current turn first. Your message is saved.</small>}
      </div>}
-     {!m.earlier&&['cancelled','held','stopped'].includes(m.state)&&<button onClick={()=>{if(change(d=>copyMessage(d,device,m.id,x.id)))expand(false)}}>Copy to draft</button>}
-     {['queued','offline'].includes(m.state)&&<button onClick={()=>change(d=>stopMessage(d,device,m.id))}>Cancel delivery</button>}
+     {m.state==='withdrawn'&&<small>{m.target} became unavailable before reading this. It won’t be sent again. You can copy the text and choose a recipient.</small>}
+     {!m.earlier&&['cancelled','held','stopped','withdrawn'].includes(m.state)&&<button onClick={()=>{if(change(d=>copyMessage(d,device,m.id,x.id)))expand(false)}}>Copy to draft</button>}
+     {!m.checked&&!m.cancelAsked&&['queued','offline'].includes(m.state)&&<button onClick={()=>change(d=>stopMessage(d,device,m.id))}>Cancel delivery</button>}
     </article>
    })}
-   <small>{own?'Only your own messages appear here.':'Agent requests stay here. Each session uses its own tools and settings.'}</small>
+   <small>{own?'Only your own messages appear here.':'Assignments follow the original task’s settings. Personal work stays separate.'}</small>
   </section>}
  </div>
 }

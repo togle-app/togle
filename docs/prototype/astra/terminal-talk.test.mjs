@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {seed,agentPane,newSession,setPhoneGrant} from './model.js'
 import {agentView} from './mcp.js'
 import {fixtures} from './case-seeds.js'
-import {answerUnconfirmed,previewEditor,waitReason,keepReplyAddress,sessionMessages} from './terminal-talk.js'
+import {answerUnconfirmed,previewEditor,waitReason,keepReplyAddress,sessionMessages,reopenRecipient,withdrawUnread} from './terminal-talk.js'
 import {sessionById as get} from './session-state.js'
 import {deliveryText,sampleAgentCheck,channelMode,nextTalk,resolveMessage,deliverNow,interruptMessages,continueMessages,copyMessage,userFirst,recordTalk,reloadTalk,stopMessage,adjustRefs,choicesFor,filterChoices,canMessage,sameProject,settleTalk,submitPrompt,writePrompt} from './terminal-talk.js'
 const team=()=>{const s=seed();fixtures.terminalTeam(s);return s}
@@ -12,6 +12,130 @@ const reads=(s,id)=>(s.channelReads||[]).filter(r=>r.to===id)
 const menu=(s,device='desk')=>choicesFor(s,device,get(s,'store'))
 const row=(s,id,device)=>menu(s,device).find(r=>r.id===id)
 const key='desk:store:root'
+test('new questions wait for the correct closed session and survive reopening once',()=>{
+ const s=seed();fixtures.terminalReopen(s)
+ const [q]=s.talkLog
+ settleTalk(s,5000)
+ assert.equal(waitReason(s,q),'closed')
+ assert.equal(nextTalk(s),Infinity)
+ assert.equal(reopenRecipient(s,'phone',q.to),false)
+ assert.equal(reopenRecipient(s,'desk',q.to),true)
+ assert.equal(reopenRecipient(s,'desk',q.to),false)
+ settleTalk(s,6000);settleTalk(s,7000)
+ assert.equal(q.state,'done')
+ assert.equal(reads(s,q.to).length,1)
+ assert.equal(log(s,q.to).length,0)
+})
+test('reopening clears a prior process Stop only, never a fresh Stop or the stopped receipt',()=>{
+ const s=seed();fixtures.terminalHumanResume(s)
+ const [first,next]=s.talkLog, id=first.to, session=get(s,id)
+ assert.ok(continueMessages(s,'desk',id))
+ settleTalk(s,5000)
+ assert.ok(interruptMessages(s,'desk',id))
+ assert.equal(waitReason(s,next),'paused')
+ assert.equal(reopenRecipient(s,'desk',id),false)
+ assert.equal(waitReason(s,next),'paused')
+ session.closed=true
+ assert.equal(waitReason(s,next),'closed')
+ assert.equal(reopenRecipient(s,'phone',id),false)
+ assert.ok(reopenRecipient(s,'desk',id))
+ settleTalk(s,6000)
+ assert.deepEqual([first.state,next.state],['stopped','running'])
+ assert.ok(interruptMessages(s,'desk',id))
+ const later=recordTalk(s,{id:'later-stop',from:'store',to:id,request:'What remains?',reply:'One check.'},6100)
+ assert.equal(reopenRecipient(s,'desk',id),false)
+ settleTalk(s,7000)
+ assert.equal(waitReason(s,later),'paused')
+ assert.ok(continueMessages(s,'desk',id))
+ settleTalk(s,8000);settleTalk(s,9000)
+ assert.deepEqual([first.state,next.state,later.state],['stopped','stopped','done'])
+ assert.deepEqual(reads(s,id).map(row=>row.id),[first.id,next.id,later.id])
+ assert.equal(log(s,id).length,0)
+})
+test('a final unread receipt remains with its sender through restarts and a same-name replacement',()=>{
+ const s=seed();fixtures.terminalWithdrawn(s)
+ const [q]=s.talkLog
+ assert.equal(deliveryText(q),'Not delivered')
+ assert.equal(recordTalk(s,q),q)
+ assert.equal(withdrawUnread(s,q.id,q.to),false)
+ assert.equal(stopMessage(s,'desk',q.id),false)
+ const original=get(s,q.to),replacement=get(s,'reviewer-new')
+ assert.equal(original.title,replacement.title)
+ original.archived=false
+ assert.equal(reopenRecipient(s,'desk',original.id),true)
+ reloadTalk(s)
+ settleTalk(s,1e6)
+ for(const agent of [original,replacement]){
+  assert.deepEqual(sessionMessages(s,agent),[])
+  assert.equal(copyMessage(s,'desk',q.id,agent.id),false)
+  assert.equal(reads(s,agent.id).length,0)
+ }
+ assert.equal(s.talkLog[0].state,'withdrawn')
+ assert.equal(s.talkLog[0].request,q.request)
+ s.drafts[key]='Original draft'
+ for(let n=0;n<2;n++)assert.equal(copyMessage(s,'desk',q.id,q.from),true)
+ assert.equal(s.drafts[key],'Original draft\n'+q.request)
+ assert.equal(s.promptRefs?.[key],undefined)
+ assert.equal(s.talkLog.length,1)
+ assert.equal(nextTalk(s),Infinity)
+})
+test('a mistaken withdrawal cannot hide a tool read, an uncertain outcome or a saved answer',()=>{
+ const s=seed();fixtures.terminalPaused(s)
+ const [q]=s.talkLog
+ assert.equal(withdrawUnread(s,q.id,'wrong-recipient'),false)
+ assert.ok(continueMessages(s,'desk',q.to))
+ assert.ok(sampleAgentCheck(s,q.to))
+ assert.equal(withdrawUnread(s,q.id,q.to),false)
+ get(s,q.to).archived=true
+ settleTalk(s,5000)
+ assert.equal(q.state,'check')
+ assert.equal(withdrawUnread(s,q.id,q.to),false)
+ const t=seed();fixtures.terminalReopen(t)
+ const [other]=t.talkLog
+ assert.ok(reopenRecipient(t,'desk',other.to))
+ settleTalk(t,5000);settleTalk(t,7000)
+ assert.equal(withdrawUnread(t,other.id,other.to),false)
+ assert.equal(other.state,'done')
+})
+test('an explicit Stop pauses pickup until Continue without replaying the stopped turn',()=>{
+ const s=seed();fixtures.terminalPaused(s)
+ const [q]=s.talkLog
+ assert.equal(sampleAgentCheck(s,q.to),false)
+ settleTalk(s,5000)
+ assert.equal(waitReason(s,q),'paused')
+ assert.equal(reads(s,q.to).length,0)
+ assert.ok(continueMessages(s,'desk',q.to))
+ assert.ok(sampleAgentCheck(s,q.to))
+ assert.equal(sampleAgentCheck(s,q.to),false)
+ assert.equal(stopMessage(s,'desk',q.id),false)
+ settleTalk(s,6000);settleTalk(s,7000)
+ assert.equal(q.state,'done')
+ assert.equal(reads(s,q.to).length,1)
+})
+test('a phone can inspect the correct wait reason only while it retains access',()=>{
+ for(const [name,reason] of [['terminalPaused','paused'],['terminalReopen','closed'],['terminalHumanResume','paused']]){
+  const s=seed();fixtures[name](s)
+  const phone=agentView(s,'phone')
+  assert.ok(phone.talkLog.length)
+  assert.ok(phone.talkLog.every(m=>waitReason(phone,m)===reason))
+  assert.equal(reopenRecipient(s,'phone','reviewer'),false)
+  setPhoneGrant(s,'desk','pc','terminal',false)
+  const restricted=agentView(s,'phone')
+  assert.equal(restricted.talkLog.length,0)
+  assert.equal(restricted.talkHold?.reviewer,undefined)
+  assert.equal(continueMessages(s,'phone','reviewer'),false)
+  assert.equal(waitReason(s,s.talkLog[0]),reason)
+ }
+})
+test('a changed receiving identity cannot pick up a saved question',()=>{
+ const s=seed();fixtures.terminalPaused(s)
+ const [q]=s.talkLog
+ assert.ok(continueMessages(s,'desk',q.to))
+ get(s,q.to).project='other'
+ assert.equal(sampleAgentCheck(s,q.to),false)
+ settleTalk(s,5000)
+ assert.equal(q.state,'held')
+})
 test('only a read request can leave a reply address, without the original text or a second turn',()=>{
  const s=team(),id='delayed-check'
  const request='A private test request to trim'
@@ -230,6 +354,28 @@ test('a known offline agent accepts one saved request. A replacement device neve
   assert.equal(s.talkLog[0].state,replaced?'held':'done')
   assert.equal(reads(s,'reviewer').length,replaced?0:1)
  }
+})
+test('A stranded outbox never sends under a new sender membership. A fresh message can still arrive.',()=>{
+ const s=team()
+ s.devices.vps.pairRevision=5
+ const body={from:'reviewer',to:'store',request:'Review this layout',reply:'I checked the label.'}
+ const pending=recordTalk(s,{...body,id:'original'},0)
+ s.live.vps=false
+ settleTalk(s,500)
+ assert.equal(pending.state,'offline')
+ reloadTalk(s)
+ s.devices.vps.pairRevision=6
+ s.live.vps=true
+ settleTalk(s,1000)
+ const old=recordTalk(s,{...body,id:'original'},1010)
+ assert.equal(old.state,'held')
+ assert.equal(old.request,body.request)
+ assert.equal(reads(s,'store').length,0)
+ const fresh=recordTalk(s,{...body,id:'fresh'},1200)
+ settleTalk(s,2000);settleTalk(s,4000)
+ assert.equal(fresh.state,'done')
+ assert.equal(old.state,'held')
+ assert.deepEqual(reads(s,'store').map(x=>x.id),['fresh'])
 })
 test('an authenticated reply resolves unknown delivery without typing the request a second time',()=>{
  const s=seed();fixtures.terminalUnknown(s)

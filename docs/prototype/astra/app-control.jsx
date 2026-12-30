@@ -99,9 +99,9 @@ function ReviewContent({r,plan,set}){
  if(action==='agents.setup')return <SetupRows {...{r,plan,set}}/>
  return <div className="rows app-detail">
   {action==='tasks.create'&&<><b>{input.title}</b><p>Save as a to-do. No agent will start and no schedule will be added.</p></>}
-  {action==='rooms.create'&&<>
+  {action==='teams.create'&&<>
    <h3>#{input.name}</h3>
-   <div>Who should be in this room?<small>Optional. Members can talk here and read new posts.</small></div>
+   <div>Who should be in this team?<small>Optional. Members can talk here and read new posts.</small></div>
    <div className="setup-account">{plan.choices.map(x=><label key={x.id} className="row setup-option">
     <input type="checkbox" checked={plan.ids.includes(x.id)} onChange={e=>set({members:e.target.checked?[...plan.ids,x.id]:plan.ids.filter(id=>id!==x.id)})}/>
     <ToolMark name={x.tool}/><span className="grow">{x.title}<small>{agentPane(x).profile} · {x.project}</small></span></label>)}
@@ -124,8 +124,8 @@ function ReviewContent({r,plan,set}){
  </div>
 }
 
-const outcomes={'tasks.create':'Task added','rooms.create':'Room created','inbox.draft':'Draft saved','workspace.open':'View requested','today.summary':'Counts shared','agents.setup':'Your agents'}
-const resultButtons={tasks:'Open task',rooms:'Open room',inbox:'Open draft'}
+const outcomes={'tasks.create':'Task added','teams.create':'Team created','inbox.draft':'Draft saved','workspace.open':'View requested','today.summary':'Counts shared','agents.setup':'Your agents'}
+const resultButtons={tasks:'Open task',rooms:'Open team',inbox:'Open draft'}
 function Completed({r,back,lab}){
  const {s,go,show,close}=useDesk()
  const {local,result,call:{action}}=r
@@ -152,7 +152,7 @@ function Completed({r,back,lab}){
  </Modal>
 }
 
-const buttons={'today.summary':'Share counts','tasks.create':'Create task','rooms.create':'Create room','inbox.draft':'Save draft','workspace.open':'Open view'}
+const buttons={'today.summary':'Share counts','tasks.create':'Create task','teams.create':'Create team','inbox.draft':'Save draft','workspace.open':'Open view'}
 export function AppReview({ticket,lab,onDone}){
  const {s,device,change,show,close,setPlan,setGeni,go,notify}=useDesk()
  const r=findRequest(s,ticket)

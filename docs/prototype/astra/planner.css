@@ -95,6 +95,12 @@
 .release-reply .proof svg,.evidence-steps svg,.follow-choice>svg,.commitment>svg,.evidence-foot svg{flex:none}
 .commitment,.evidence-foot,.evidence-summary small{display:flex;gap:10px;align-items:center}
 .follow-choice{display:grid;gap:6px;background:var(--raised);border-radius:12px;padding:13px;font-size:13px}
+.follow-choice input[type=checkbox]{width:16px;height:16px;accent-color:var(--accent);flex:none}
+.follow-choice input[type=time]{font:inherit;width:auto;min-height:32px;padding:4px 8px}
+.follow-choice label{cursor:pointer;min-height:30px;font-weight:550}
+.late-reminder{font-size:12px;line-height:1.5;color:var(--warn)}
+.late-reminder .grow{flex-basis:160px}
+.source-alert .source-when{color:var(--muted);font-size:12px;line-height:1.5}
 .follow-choice>svg,.evidence-summary small,.commitment{color:var(--accent)}
 .commitment{font-size:12px;line-height:1.45;margin:-4px 0 10px}
 .commitment .grow{flex-basis:170px}

@@ -57,7 +57,7 @@ export function Orb({s=23}){
  return <span className="orb" aria-hidden="true" style={{width:s,height:s}}>{['geniBase','geniOrbit','geniInner','geniOuter','geniSpark'].map(key=><img key={key} draggable="false" className={key} alt="" src={art[key]}/>)}</span>
 }
 export function ToolMark({name,s=16}){
- const mark={'Codex':'codex','Claude Code':'claude','Antigravity':'agy'}[name]
+ const mark={'Codex':'codex','Claude Code':'claude','Antigravity':'agy','Grok Build':'grok','Hermes':'hermes','OpenCode':'opencode'}[name]
  return mark?<img className={'toolmark '+mark} src={art[mark]} width={s} height={s} alt=""/>:<I n="terminal" s={s}/>
 }
 export function Avatar({who,size=34}){

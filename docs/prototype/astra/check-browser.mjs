@@ -65,6 +65,47 @@ async function inspect(width,height){
  await page.close()
  console.log(checked.size+' interactive cases opened at '+width+' × '+height)
 }
+async function checkSavedText(){
+ for (const theme of ['dark','light']){
+  const page=await open('cases')
+  if(theme==='light'){
+   await btn(page.locator('.casebook'),'Light theme').click()
+   await page.waitForSelector('html[data-theme="light"]')
+  }
+  const contrast=async selectors=>{
+   const scores=await page.evaluate(selectors=>{
+    // Find the visible surface behind each label, including transparent inputs.
+    const rgb=value=>value.match(/[\d.]+/g).map(Number)
+    const light=color=>{
+     const [r,g,b]=rgb(color).map(c=>c/255).map(c=>c<=.04045?c/12.92:((c+.055)/1.055)**2.4)
+     return .2126*r+.7152*g+.0722*b
+    }
+    return selectors.map(selector=>{
+     const node=document.querySelector(selector)
+     if(!node?.getClientRects().length)return 0
+     let panel=node
+     while(panel&&rgb(getComputedStyle(panel).backgroundColor)[3]===0)panel=panel.parentElement
+     if(!panel)return 0
+     const a=light(getComputedStyle(node).color),b=light(getComputedStyle(panel).backgroundColor)
+     return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)
+    })
+   },selectors)
+   scores.forEach((ratio,i)=>assert.ok(ratio>=4.5,theme+' '+selectors[i]+' contrast '+ratio))
+  }
+  await link(page,'research/roadmap')
+  await btn(page.locator('#design-roadmap'),'Recover a stopped task').click()
+  await btn(page,'Read the conversation').waitFor()
+  await contrast(['.first-turn strong','.first-turn p','.first-turn small'])
+  await btn(page,'Read the conversation').click()
+  await page.locator('.rmp-turn p').waitFor()
+  await contrast(['.rmp-chat .meta','.rmp-turn p','.stopped-session strong'])
+  await btn(page,'Continue session').click()
+  await page.getByLabel('Codex input').waitFor()
+  await contrast(['.rmp-turn b','.rmp-turn>div','.terminal-entry .prompt textarea'])
+  await page.close()
+ }
+ console.log('Saved requests, replies and drafts passed contrast checks in both themes')
+}
 async function smallReader(){
  const page=await open('cases',320,640)
  const book=page.locator('.casebook')
@@ -133,8 +174,8 @@ async function reader(){
  const field=book.getByLabel('Search cases',{exact:true})
  await btn(book,'Decisions').click()
  assert.equal(await book.locator('.rule-row').count(),areas.length)
- await book.getByRole('textbox',{name:'Search product decisions'}).fill('Rooms')
- await btn(book,'Browse Rooms cases').click()
+ await book.getByRole('textbox',{name:'Search product decisions'}).fill('Teams')
+ await btn(book,'Browse Teams cases').click()
  assert.equal(await book.getByLabel('Case area',{exact:true}).inputValue(),'room')
  await btn(book,'Clear filters').click()
  await field.fill('ROOM-01')
@@ -149,7 +190,7 @@ async function reader(){
  await trial.locator('.trial-guide:visible').waitFor()
  await page.keyboard.press('Escape')
  await trial.locator('.trial-guide').waitFor({state:'hidden'})
- await btn(trial,'Room members').click()
+ await btn(trial,'Team members').click()
  await trial.locator('.rc-members').waitFor()
  await btn(trial,'Restart case').click()
  await trial.locator('.rc-members').waitFor({state:'hidden'})
@@ -219,6 +260,7 @@ async function reader(){
 try{
  const screens=process.argv.slice(2)
  if(!screens.length||screens.includes('reader'))await reader()
+ if(!screens.length||screens.includes('reader')||screens.includes('saved-text'))await checkSavedText()
  if(!screens.length||screens.includes('reader')||screens.includes('small-reader'))await smallReader()
  const selected=screens.filter(w=>w.startsWith('try/')).map(w=>w.slice(4))
  if(!screens.length||screens.includes('journeys')||selected.length)await checkJourneys(open,selected)

@@ -21,17 +21,19 @@ const respond=(s,from,text='Matched result',time=0)=>roomReply(s,'desk','release
 const peer=(s,from,to,text='Check the CSV',time=0)=>askPeer(s,'desk','release',chat(s).pending.id,from,to,text,time)
 const decide=(s,choice='once',now=0)=>reviewRoomPost(s,'desk','release',chat(s).pending.id,choice,now)
 const save=(s,patch={},r=chat(s))=>saveRoom(s,'desk',{...r,...patch},r.id)
-test('all room cases are playable and the local examples are Free',()=>{
+test('all team cases are playable and the local examples are Free',()=>{
  const all=cases.filter(c=>c.area==='room')
- assert.equal(all.length,20)
- assert.equal(findCases('ROOM-01')[0].id,'room-shared')
+ assert.equal(all.length,32)
+ assert.equal(findCases('TEAM-27')[0].id,'room-choose')
+ assert.equal(findCases('TEAM-29')[0].id,'room-negative')
+ assert.equal(findCases('TEAM-01')[0].id,'room-shared')
  for(const c of all){
-  assert.equal(c.tier,['room-phone','room-remote'].includes(c.id)?'pro':'free')
+  assert.equal(c.tier,['room-phone','room-remote','room-inbox-remote'].includes(c.id)?'pro':'free')
   assert.ok(c.playable)
   assert.ok(trial(c.id.slice(5)).sessions.length)
  }
 })
-test('a room can exist, collect notes, and gain members without creating a session',()=>{
+test('a team can exist, collect notes, and gain members without creating a session',()=>{
  const s=seed('first')
  const sessions=structuredClone(s.sessions)
  const id=saveRoom(s,'desk',{name:'notes',members:[]})
@@ -47,7 +49,7 @@ test('a room can exist, collect notes, and gain members without creating a sessi
  assert.equal(r.prior[0].posts[0].text,'A saved note')
  assert.deepEqual(s.sessions,sessions)
 })
-test('roles, responders, messages and work stay scoped to each room',()=>{
+test('roles, responders, messages and work stay scoped to each team',()=>{
  const s=base(),r=chat(s),web=roomById(s,'website'),sessions=structuredClone(s.sessions)
  assert.equal(web.reply,'')
  assert.equal(r.reply,'planner')
@@ -58,7 +60,10 @@ test('roles, responders, messages and work stay scoped to each room',()=>{
  assert.ok(ask(s,'store','Which dates?',2))
  assert.equal(r.pending.stage,'queued')
  settleRooms(s,1100)
- assert.equal(web.pending.reason,'mixed')
+ // A second team's waiting turn has supplied no context to the first.
+ assert.equal(web.pending,undefined)
+ assert.equal(web.posts.at(-1).kind,'answer')
+ assert.equal(web.posts.at(-1).from,'store')
  settleRooms(s,1101)
  assert.equal(r.pending.context.role,'Engineer')
  assert.doesNotMatch(JSON.stringify(r.pending.context),/headline|website/)
@@ -66,7 +71,7 @@ test('roles, responders, messages and work stay scoped to each room',()=>{
  assert.equal(r.roles.store,'Engineer')
  assert.deepEqual(s.sessions,sessions)
 })
-test('joining multiple rooms keeps task navigation and transcripts on the original agent',()=>{
+test('joining multiple teams keeps task navigation and transcripts on the original agent',()=>{
  const s=base(),x=sessionById(s,'store'),t=task(s,'store')
  const before=structuredClone(x)
  assert.equal(s.rooms.filter(r=>r.members.includes(x.id)).length,2)
@@ -80,7 +85,7 @@ test('joining multiple rooms keeps task navigation and transcripts on the origin
  assert.equal(taskTarget(s,'desk',t).session,x)
  assert.deepEqual(x,before)
 })
-test('sessions and rooms work with the assistant off, subject to project access',()=>{
+test('sessions and teams work with the assistant off, subject to project access',()=>{
  const s=trial('phone'),r=chat(s),x=sessionById(s,'store')
  s.assistants.pc.enabled=false
  s.assistants.pc.phoneAccess=false
@@ -271,7 +276,7 @@ test('a phone gets only a complete authorized room and no private permissions or
  s.grants.pc.tasks=false
  assert.equal(view(),undefined)
 })
-test('deleting a room removes pending replies and all its drafts and keeps other rooms and sessions',()=>{
+test('deleting a team removes pending replies and all its drafts and keeps other teams and sessions',()=>{
  const s=base(),r=chat(s),sessions=structuredClone(s.sessions)
  assert.ok(ask(s))
  s.drafts['desk:room:release:some:recipient']='draft'
@@ -285,7 +290,7 @@ test('deleting a room removes pending replies and all its drafts and keeps other
  assert.deepEqual(Object.values(s.drafts),['kept'])
  assert.equal(roomReply(s,'desk',r.id,r.pending.id,'planner','late'),false)
 })
-test('two rooms queue one agent independently and never copy private terminal content',()=>{
+test('two teams queue one agent independently and never copy private terminal content',()=>{
  const s=base(),r=chat(s),web=roomById(s,'website')
  assert.ok(ask(s,'store','Check release dates',0,r))
  assert.ok(ask(s,'store','Check the website',10,web))
@@ -318,7 +323,7 @@ test('mentions work inline and preserve their spelling, without routing ordinary
  assert.equal(roomTarget('@Storefront (2) hi',duplicate).id,'other')
 })
 
-test('a paired phone has to be able to access every computer in a room',()=>{
+test('a paired phone has to be able to access every computer in a team',()=>{
  const s=trial('remote'),room=chat(s)
  const view=()=>agentView(s,'phone').rooms.find(r=>r.id===room.id)
  assert.equal(roomProblem(s,'phone',room),'')
@@ -425,7 +430,7 @@ test('a topic change preserves the same device draft and original queued questio
 
 test('pause keeps a completed reply private until Resume and a duplicate cannot replace it',()=>{
  const s=trial('phone'),r=chat(s)
- assert.ok(ask(s,'store','Question for the room'))
+ assert.ok(ask(s,'store','Question for the team'))
  const id=r.pending.id
  assert.ok(pauseRoom(s,'desk',r.id,r.revision,true))
  assert.ok(roomReply(s,'desk',r.id,id,'store','Original response'))

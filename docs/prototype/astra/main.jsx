@@ -2,6 +2,8 @@ import {manualResult} from './work-evidence.js'
 import {phrase} from './roadmap-tools.jsx'
 import {advanceWork,stillOwner} from './continuation.js'
 import {settleTalk,nextTalk} from './terminal-talk.js'
+import {settleChecks,nextCheck} from './work-evidence.js'
+import {advanceDevUpdate} from './dev-update.js'
 import {settleSchedules} from './scheduled-job.js'
 import {afterTaskReply} from './automatic-tasks.js'
 import {settleMeeting} from './live'
@@ -20,10 +22,10 @@ import {createRoot} from 'react-dom/client'
 import {calendarPreference,sessionProjects,savePreference,sidebar,sidebarPreference,sidebarWidth,taskListLayout,taskListPreference} from './projects'
 import {agentView,kindOf,threadRef,clearTemporaryAccounts} from './mcp'
 import {AccountPanel} from './account-panel.jsx'
-import {pages,uid,updateTask,agentPane,taskGroup,startTaskTurn} from './model'
+import {pages,uid,updateTask,agentPane,taskGroup,startTaskTurn,scheduleSample} from './model'
 import {art,Btn,Desk,I,useWidth} from './ui'
 import {Today,DevicePage} from './today'
-import {markDue} from './follow-up.js'
+import {nextReminder,advanceReminders} from './follow-up.js'
 import {releaseState,finishRelease} from './attention'
 import {advanceGoal,stepAvailable} from './goals'
 import {PreviewBar,WindowBar,Navigation,scenarios,slug} from './navigation'
@@ -34,7 +36,7 @@ import {ConversationHistory,MeetingRecord} from './conversation-history'
 import {GoalDetails} from './goals.jsx'
 import {RequestTimer} from './app-control.jsx'
 import {settleCommandOffers} from './session-state.js'
-import {Rooms} from './team-chat.jsx'
+import {Teams} from './team-chat.jsx'
 import {settleRooms,nextRoom} from './team-chat.js'
 import {Tasks} from './tasks'
 import {Geni} from './geni'
@@ -68,7 +70,7 @@ function Workspace({s,change,device,mode,tour,run:runTask,setActive,active,theme
  const mobile=device==='phone'
  const [ref,width]=useWidth(mobile?386:1366)
  const [v,setV]=useState(()=>({page:start,taskId:'export',agentId:tour.step==='setup'?'shell':mode==='offline'?'release':'store',mailId:['daily','local'].includes(mode)&&tour.preview!=='email'?'ship':'launch',eventId:'standup',detail:!mobile||start==='agents'||['email','meeting-prep'].includes(tour.preview),scope:'all',mailbox:'focus',host:'all',taskTab:['scheduled','suggested'].includes(tour.preview)&&start==='tasks'?tour.preview:'all',day:0,calMode:trial?(mobile?'agenda':'week'):calendarPreference(device),calScope:'all',eventOpen:tour.preview==='meeting-prep',agentFilter:'all',mailQuery:'',taskQuery:'',agentQuery:'',...preset.view}))
- const [dialog,setDialog]=useState(()=>preset.dialog||(!active?null:tour.preview==='settings'?{name:'settings'}:tour.preview==='goal'?{name:'planGoal',release:true}:null))
+ const [dialog,setDialog]=useState(()=>preset.dialog||(!active?null:tour.preview==='settings'?{name:'settings'}:tour.preview==='goal'?{name:'roomSetup',verified:true,release:true}:null))
  const [geni,setDockOpen]=useState(!!preset.geni||active&&tour.preview==='checks'||tour.step==='setup'||['geni','history','live','live-setup'].includes(tour.preview))
  const [geniMode,setGeniMode]=useState(!mobile&&['live','live-setup'].includes(tour.preview)?'meeting':'normal')
  const [sourceRef,setSourceRef]=useState(null)
@@ -180,7 +182,7 @@ function Workspace({s,change,device,mode,tour,run:runTask,setActive,active,theme
     arg.day=event?.day??0
    }
   }
-  navigate({page,detail:!!id||!narrow,...arg,...extra})
+  navigate({page,detail:!!id||!narrow,openMail:null,...arg,...extra})
  }
  function select(key,id){
   navigate({[key]:id,detail:true})
@@ -325,7 +327,7 @@ function Workspace({s,change,device,mode,tour,run:runTask,setActive,active,theme
   </div>
  </section>
  const ctx={taskManager,trial:!!trial,s,v,change,locations:sessionProjects(s,device).folders,navigate,go,select,show,close,dialog,geni,setGeni,geniMode,setGeniMode,openLive,toggleGeni,browseGeni,ask,request,setRequest,sourceRef:accountPane?.item||sourceRef,setSourceRef,currentThread,accountPane,setAccountPane,showAccount,backFromAccount,areaOverride,setAreaOverride,notify,device,mobile,narrow,small,width,remain,railWidth,run,plan,setPlan,focus,setFocus,panel,setPanel,theme,setTheme}
- const App={rooms:Rooms,today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
+ const App={rooms:Teams,today:Today,devices:DevicePage,inbox:Inbox,agents:Agents,meetings:Meetings,tasks:Tasks}[v.page]
  return <Desk.Provider value={ctx}><section aria-label={mobile?'Paired phone':'Desktop workspace'} className={['workspace',device,narrow?'narrow':'',small?'slim':'',remain-railWidth<863?'tight':'',geni?'geni-on':'',drag?'drag':'',navHidden?'focus-only':'',v.detail?'detail-on':'list-on',!panel?'no-panel':''].join(' ')} ref={ref} style={{'--gw':dock+'px','--rail-width':railWidth+'px','--terminal-size':s.prefs[device].terminalSize+'px'}} onPointerDownCapture={e=>{setActive(device);if(toast&&!toast.action&&!e.target.closest('.toast'))setToast(null)}} onFocusCapture={()=>setActive(device)}>
  {phoneOffline&&<div className="offline-screen"><I n="offline" s={28}/><h2>Phone offline</h2><p>Reconnect to see updates or control a session. Your computers keep running.</p><button className="btn primary" onClick={()=>change(d=>{d.live.phone=true})}>Reconnect phone</button></div>}
  {!mobile&&(hiddenWindow?
@@ -398,18 +400,16 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
   settleSessionPermissions(next)
   settleRooms(next)
   settleTalk(next)
+  settleChecks(next)
+  advanceDevUpdate(next)
   settleMeeting(next)
   syncReports(next)
   currentSample.current=next
   setS(next)
   return accepted
  },[])
- const due=Math.min(nextRoom(sample),nextTalk(sample))
- useEffect(()=>{
-  if(!Number.isFinite(due))return
-  const timer=setTimeout(()=>change(()=>{}),Math.max(5,due-Date.now()))
-  return ()=>clearTimeout(timer)
- },[change,due])
+ const due=Math.min(nextRoom(sample),nextTalk(sample),nextCheck(sample),sample.devUpdate?.due??Infinity)
+ useEffect(()=>scheduleSample(due,()=>change(()=>{})),[change,due,key])
  const setLayout=view=>{layoutTo(view);setActive(view==='phone'?'phone':'desk');if(step==='phone'&&view==='desk')setStep('today')}
  function reset(scenario=mode,next=scenario==='setup'?'setup':scenario==='offline'?'agents':['local','daily','failed'].includes(scenario)?'today':'inbox',preview){
   Object.values(timers.current).forEach(clearTimeout);timers.current={}
@@ -429,10 +429,10 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
  },[timed,s.routines,s.clockOrigin,key])
  // Same example clock as the scheduled jobs. The deadline is tied to Maya’s
  // message and shared once across views, independent of staging availability.
- const reminder=s.release.followUp&&!s.release.reminderDue
+ const reminder=nextReminder(s)
  useEffect(()=>{
-  if(!reminder)return
-  const timer=setTimeout(()=>change(d=>markDue(d)),Math.max(0,s.clockOrigin+330*60000-Date.now()))
+  if(!Number.isFinite(reminder))return
+  const timer=setTimeout(()=>change(d=>advanceReminders(d,reminder)),Math.max(0,s.clockOrigin+(reminder-555)*60000-Date.now()))
   return()=>clearTimeout(timer)
  },[reminder,s.clockOrigin,key,change])
  const interrupted=s.tasks.find(t=>t.id==='checkout')
@@ -465,7 +465,7 @@ function Preview({trial,hidden=false,openCases,returnToCase,restart,guide=false,
    const body=proof?.summary||answer||(id==='review'&&text==='Returning users'?'I’d lead with “Pick up where you left off” and show the last project.':id==='review'&&text==='First-time visitors'?'I’d lead with “Start your first project”. It gives new visitors a clear next step.':id==='export'?'The existing local report covers three example exports and 18 tests on 3bf18a2 at 9:08 AM. No additional check ran.':'Request received. No matching check ran in this example. The result is still unverified.')
    const echo=agentPane(taskGroup(d,t))?.log.find(line=>line.job===job)
    if(echo)echo.lines=[body]
-   updateTask(d,id,{status:observed?'ready':'waiting',proof,job:null,progress:null,log:[...t.log,{by:'agent',text:body}]})
+   updateTask(d,id,{status:observed||t.proof?.source?'ready':'waiting',proof:proof||t.proof,job:null,progress:null,log:[...t.log,{by:'agent',text:body}]})
    return afterTaskReply(d,t.host,id,expectedGroup)
    })
    if(next?.delivery)run(next.device,next.delivery.taskId,next.delivery.text,undefined,next.delivery.groupId)

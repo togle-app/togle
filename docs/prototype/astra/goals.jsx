@@ -1,3 +1,6 @@
+import {TeamPreset} from './team-models.jsx'
+import {TeamRoster} from './agent-levels.jsx'
+import {modelPlan,settingLabel,uniqueTeamName} from './team-models.js'
 import {StagingRequest} from './staging-request.jsx'
 import {repairProof} from './goal-access.js'
 import {answered,followDue} from './follow-up.js'
@@ -7,7 +10,7 @@ import {geniHost} from './host-geni.js'
 import {grantProof} from './access.js'
 import {canStopWatch,releaseState,stopWatch,watchRelease} from './attention.js'
 import {setReplyDraft} from './release-drafts.js'
-import {canControlGoal,canLinkRecap,controlGoal,goalInstruction,goalProblem,goalProfiles,goalRunning,goalTask,goalVisible,linkRecap,releaseGoal,releasePrompt,startGoal,stepAvailable} from './goals.js'
+import {canControlGoal,canLinkRecap,controlGoal,goalInstruction,goalProblem,goalProfiles,goalRunning,goalTask,goalVisible,linkRecap,releaseGoal,releasePrompt,startGoal,startVerifiedTeam,verifiedSpec,stepAvailable} from './goals.js'
 import {Btn,Field,GeniPage,Host,I,Modal,Orb,Status,ToolMark,useDesk} from './ui'
 
 const roleName=(s,g,role)=>s.profiles.find(p=>p.id===g[role==='implement'?'writer':'reviewer'])?.tool||'Agent'
@@ -24,8 +27,8 @@ function Role({title,value,options,choose}){
  </span></Field>
 }
 
-export function GoalPlanner({text='',release=false,account:initialAccount='work',draftKey}){
- const {s,device,change,close,go,setGeni,setPlan,notify,locations}=useDesk()
+export function VerifiedTeam({text='',release=false,account:initialAccount='work',draftKey,onSaved,anchor,onRegular}){
+ const {s,device,change,close,go,show,setGeni,setPlan,notify,locations}=useDesk()
  const allowed=computers(s).filter(h=>visible(s,device,h))
  const check=releaseState(s,device)
  const [linked,setLinked]=useState(release)
@@ -37,11 +40,13 @@ export function GoalPlanner({text='',release=false,account:initialAccount='work'
   const ready=writable.filter(h=>profilesFor(h,account,s).length>=2)
   return ready.includes(preferred)?preferred:ready[0]||writable[0]||allowed[0]||'pc'
  }
- const [host,setHost]=useState(()=>release?'pc':chooseHost(initialAccount,geniHost(s,device)))
+ const [host,setHost]=useState(()=>release?'pc':anchor?.host||chooseHost(initialAccount,geniHost(s,device)))
  const [account,setAccount]=useState(release?'work':initialAccount)
- const [folder,setFolder]=useState(release?'storefront':null)
+ const [folder,setFolder]=useState(release?'storefront':anchor?.project||null)
  const [roles,setRoles]=useState({})
- const [expanded,expand]=useState(false)
+ const [source]=useState(()=>s.drafts[draftKey])
+ const unsaved=React.useRef(false)
+ const [leaving,askLeave]=useState(false)
  const [instructions,setInstructions]=useState({})
  const [grants]=useState(()=>Object.fromEntries(computers(s).map(h=>[h,{
   project:grantProof(s,device,h),geni:grantProof(s,device,h,'geni'),inbox:grantProof(s,device,h,'inbox')
@@ -50,76 +55,90 @@ export function GoalPlanner({text='',release=false,account:initialAccount='work'
   stagingProfile:agentPane(check?.session)?.profile,stagingProject:check?.session.project,mailHost:s.access.work.mail?.host,
   version:check?.version,session:check?.session.id,route:s.access.work.mail?.version}))
  const profiles=profilesFor(host,account,s)
- const defaults=goalProfiles(profiles,title)
+ const defaults=goalProfiles(profiles.filter(p=>p.mail==='connected'&&!p.needsLogin),title)
  const writer=roles.writer??defaults.writer
  const reviewer=roles.reviewer??defaults.reviewer
  const project=folder??locations.find(p=>p.host===host&&p.account===account)?.folder??s.sessions.find(x=>x.host===host&&x.account===account)?.project??'workspace'
- const g={...context,host,account,title,project,writer,reviewer,release:linked,instructions}
+ const [teamName,rename]=useState(()=>uniqueTeamName(s,release?'Release fix':(project.split(/[\\/]/).at(-1)||'Project').slice(0,44)+' review'))
+ const [preset,setPreset]=useState('auto')
+ const [models,setModels]=useState({})
+ const g={...context,host,account,title,project,writer,reviewer,release:linked,instructions,name:teamName,preset,models}
+ const spec=verifiedSpec(g)
+ const person=k=>{
+  const p=profiles.find(a=>a.id===(k==='implement'?writer:reviewer))
+  return p&&{...p,profile:p.id,project}
+ }
+ function edit(what,k,value){
+  const update=what==='models'?setModels:setInstructions
+  update(old=>({...old,[k]:value}))
+ }
+ function selectProfile(k,id){
+  const swap=id===(k==='implement'?reviewer:writer)
+  setRoles(k==='implement'?{writer:id,reviewer:swap?writer:reviewer}:{writer:swap?reviewer:writer,reviewer:id})
+  setModels(prev=>swap?{}:{...prev,[k]:undefined})
+ }
+ const fixed={suggest:k=>goalInstruction({...g,instructions:{}},k),
+  choose:k=><Role title={k==='implement'?'1 · Implement':'2 · Review'} options={profiles.filter(p=>p.mail==='connected'&&!p.needsLogin)}
+   value={k==='implement'?writer:reviewer} choose={id=>selectProfile(k,id)}/>}
  const authorized=state=>grants[host]?.project===grantProof(state,device,host)&&
   grants[g.owner]?.geni===grantProof(state,device,g.owner,'geni')&&
   (!linked||grants[state.release.host]?.project===grantProof(state,device,state.release.host)&&grants[g.mailHost]?.inbox===grantProof(state,device,g.mailHost,'inbox'))
  if(!authorized(s)||linked&&device==='phone'&&!s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)){
   return <Modal title="Review unavailable" close={close}><p role="alert">The computer or its permissions changed. Reopen the goal to review it with current access.</p></Modal>
  }
- const problem=goalProblem(s,g,device)
- const example=check&&s.access.work.mail&&s.inbox.some(m=>m.id==='ship'&&!m.summaryOnly)&&!answered(s)&&!check.complete&&!releaseGoal(s)&&!check.watching
+ const settings=modelPlan(spec,person)
+ const problem=goalProblem(s,g,device)||(!settings?'Check the selected models and effort levels.':
+  title.length>500?'Shorten the description to 500 characters.':
+  spec.members.some(k=>person(k)?.mail!=='connected'||person(k)?.needsLogin)?'Choose two connected profiles.':
+  device!=='desk'?'':!teamName.trim()?'Choose a team name.':
+  s.rooms.length>=50?'You already have 50 teams.':
+  s.rooms.some(t=>t.name.toLowerCase()===teamName.trim().toLowerCase())?'Choose a different team name.':'')
  function start(){
   if(problem)return
   const accepted=change(d=>{
-   if(!authorized(d)||!startGoal(d,g,device))return false
+   if(!authorized(d)||draftKey&&source!==d.drafts[draftKey])return false
+   const started=device==='desk'?startVerifiedTeam(d,g,device):startGoal(d,{...g,settings},device)
+   if(!started)return false
    if(draftKey)delete d.drafts[draftKey]
    return true
   })
   if(!accepted){notify('The plan changed. Reopen it to review again.');return}
+  onSaved?.()
   go('today')
   setPlan(false)
   setGeni(false)
-  notify('Plan started in preview')
+  notify('Fix and review started in preview')
  }
- return <Modal className="goal-dialog" title="Review goal" close={close} footer={<>
-  <Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!!problem} onClick={start}>Start plan <I n="arrowRight" s={15}/></Btn>
+ if(leaving)return <Modal key="discard" title="Discard team edits?" close={()=>askLeave(false)} footer={<>
+  <Btn kind="text" onClick={close}>Discard edits</Btn><Btn kind="primary" onClick={()=>askLeave(false)}>Keep editing</Btn>
+ </>}><p>Your edits haven’t been saved. Existing sessions and teams are unchanged.</p></Modal>
+ return <Modal className="room-editor goal-dialog" title={device==='desk'?'New team · Fix and review':'Fix and review'} close={()=>unsaved.current?askLeave(true):close()} footer={<>
+  <Btn onClick={close}>Cancel</Btn><Btn kind="primary" disabled={!!problem} onClick={start}>{device==='desk'?'Create and start':'Start check'}</Btn>
  </>}>
-  <div className="rows goal-form">
-   <Field title={linked?'Release goal':'What should Geni do?'}><textarea data-start readOnly={linked} rows={2} maxLength={440} value={title} onChange={e=>setTitle(e.target.value)} placeholder="For example, fix the checkout layout and review the changes."/></Field>
-   {linked?<div className="row source-pill"><I n="mail"/><span className="grow">Maya’s Friday release · Work</span><Btn kind="quiet" onClick={()=>setLinked(false)}>Unlink</Btn></div>:
-    !title&&example?<Btn className="goal-example" kind="soft" icon="geniSpark" onClick={()=>{setTitle(releasePrompt);setLinked(true);setRoles({});setInstructions({});setAccount('work');setHost('pc');setFolder('storefront')}}>Try the Friday release</Btn>:null}
+  <div className="rows room-form goal-form" onChangeCapture={()=>{unsaved.current=true}}>
+   <Field title={linked?'Release goal':'What should this team do?'}><textarea data-start readOnly={linked} rows={2} value={title} onChange={e=>setTitle(e.target.value)} placeholder="Fix checkout on small screens and verify the layout."/></Field>
+   {!linked&&device==='desk'&&<label className="independent"><input type="checkbox" checked onChange={()=>onRegular?onRegular(title):show('roomSetup',{brief:title,run:true,account,plain:true,draftKey,onSaved})}/>Independent review <small>Two new sessions check the same revision.</small></label>}
+   {anchor&&<small>Using the project from {anchor.title}. Its session and private draft stay separate.</small>}
+   {linked&&<div className="row source-pill"><I n="mail"/><span className="grow">Maya’s Friday release · Work</span><Btn kind="quiet" onClick={()=>setLinked(false)}>Unlink</Btn></div>}
+   <div className="team-head">
+    {device==='desk'&&<Field title="Team name"><input maxLength={60} value={teamName} onChange={e=>rename(e.target.value.replace(/^#+/,''))}/></Field>}
+    <TeamPreset value={preset} choose={setPreset}/>
+   </div>
    <div className="goal-scope">
     <div><I n="folder"/><span><b>{project.trim()||'Choose a project'}</b> · {accounts[account].name} · {s.devices[host].name}</span></div>
-    {[['Implement',writer],['Review',reviewer]].map(([name,id])=>{
-     const p=profiles.find(p=>p.id===id)
-     return <div key={name}><ToolMark name={p?.tool}/><span>{name} · <b>{p?.tool||'Choose a profile'}</b> {p&&(p.label||id)}</span></div>
-    })}
-    {linked&&<div><I n="branch"/><span>Staging · {context.stagingProject} · {s.devices[s.release.host].name}</span></div>}
    </div>
-   <div className="goal-agreement"><I n="shield" s={18}/><div><b>Geni will coordinate the work and review</b>
-    <p>{linked?'After review, Geni will recheck staging and draft a reply to Maya. Only you can send it.':'You’ll see the change and an independent review before you mark the goal done.'}</p>
-    <small>These profiles use their own allowances. Nothing is published in this preview.</small></div></div>
-   <details className="goal-customize"><summary>Customize plan{Object.keys(instructions).length?' · Instructions edited':''}</summary>
-   <div className="rows">
-   {!linked&&<>
+   {!linked&&<details className="goal-customize"><summary>Change project</summary><div className="rows">
     <div className="goal-pair">
-     <Field title="Computer"><select value={host} onChange={e=>{setHost(e.target.value);setFolder(null);setRoles({})}}>{allowed.map(h=><option value={h} key={h}>{s.devices[h].name}</option>)}</select></Field>
-     <Field title="Account"><select value={account} onChange={e=>{setAccount(e.target.value);setHost(chooseHost(e.target.value,host));setFolder(null);setRoles({})}}>{Object.keys(accounts).map(id=><option value={id} key={id}>{accounts[id].name}</option>)}</select></Field>
+     <Field title="Computer"><select value={host} onChange={e=>{setHost(e.target.value);setFolder(null);setRoles({});setModels({})}}>{allowed.map(h=><option value={h} key={h}>{s.devices[h].name}</option>)}</select></Field>
+     <Field title="Account"><select value={account} onChange={e=>{setAccount(e.target.value);setHost(chooseHost(e.target.value,host));setFolder(null);setRoles({});setModels({})}}>{Object.keys(accounts).map(id=><option value={id} key={id}>{accounts[id].name}</option>)}</select></Field>
     </div>
     <Field title="Project folder"><input value={project} onChange={e=>setFolder(e.target.value)} maxLength={180}/></Field>
-   </>}
-   <div className="goal-pair">
-    <Role title="1 · Implement" options={profiles} value={writer||''} choose={id=>setRoles({writer:id,reviewer:id===reviewer?writer:reviewer})}/>
-    <Role title="2 · Review" options={profiles} value={reviewer||''} choose={id=>setRoles({writer:id===writer?reviewer:writer,reviewer:id})}/>
-   </div>
-   <div className="goal-instructions">
-    <button aria-expanded={expanded} onClick={()=>expand(!expanded)}><I n={expanded?'chevron':'right'} s={14}/>Agent instructions{Object.keys(instructions).length?' · Edited':''}</button>
-    {expanded&&<div className="rows">
-     {['implement','review'].map(role=><Field key={role} title={roleTitle(role)+' · '+roleName(s,g,role)}>
-      <textarea aria-label={roleTitle(role)+' instructions'} value={instructions[role]??goalInstruction(g,role)} maxLength={800} rows={3}
-       onChange={e=>setInstructions({...instructions,[role]:e.target.value})}/>
-     </Field>)}
-     <Btn kind="text" onClick={()=>setInstructions({})} disabled={!Object.keys(instructions).length}>Restore suggested text</Btn>
-    </div>}
-   </div>
-   </div>
-   </details>
-   {title.trim()&&problem&&<p className="warning" role="status">{problem}</p>}
+   </div></details>}
+   <TeamRoster spec={spec} find={person} update={edit} fixed={fixed}/>
+   <small>Open either agent to edit its profile, instructions, model or effort. Both are peers. The reviewer checks the same revision independently.</small>
+   {linked&&<div className="goal-agreement"><I n="shield" s={18}/><div><b>Recheck staging on {s.devices[s.release.host].name}</b>
+    <p>Geni will draft Maya’s reply after the checks. Only you can send it.</p></div></div>}
+   {problem&&<p className="warning" role="status">{problem}</p>}
   </div>
  </Modal>
 }
@@ -163,7 +182,7 @@ function GoalActions({g,check,detail=false,onDone}){
   </>
   if(check.fixing||!check.available)return <Btn kind="outline" onClick={openTask}>Open task</Btn>
   if(check.failed)return <>
-   <Btn kind="primary" icon="branch" onClick={()=>show('planGoal',{release:true})}>Plan a fix</Btn>{detailsButton}
+   <Btn kind="primary" icon="branch" onClick={()=>show('roomSetup',{verified:true,release:true})}>Plan a fix</Btn>{detailsButton}
   </>
   if(!check.ready||!email||answered(s))return <><Btn kind="outline" onClick={openTask}>Open task</Btn>{detailsButton}</>
   return <>
@@ -248,13 +267,14 @@ export function GoalDetails({id,release,back}){
   <div className="row plan-overline"><Orb/>{label}</div>
   <h3 className="plan-heading">{g?.title||'Confirm the Storefront release before Maya’s call'}</h3>
   <p className="plan-summary" aria-live="polite">{body}</p>
+  {g?.teamId&&device==='desk'&&s.rooms.some(t=>t.id===g.teamId)&&<Btn kind="soft" icon="hash" onClick={()=>go('rooms',g.teamId)}>Open team</Btn>}
   <ol className="plan-steps">
    {check&&local&&!repairProof(s,device)&&<Step icon="tasks" state="done" title={s.release.revision==='3bf18a2'&&!g?'Local export tests':'Earlier local tests'} detail={'18 passed · '+s.devices[local.host].name+' · 3bf18a2'} onClick={()=>go('tasks',local.id)}/>}
    {g&&['implement','review'].map(role=>{
     const t=goalTask(s,g,role),session=taskGroup(s,t)
     const state=!t?'queued':t.status==='working'&&!stepAvailable(s,g)?'waiting':t.status==='ready'?'done':t.status
     return <Step key={role} icon="terminal" state={state} title={roleTitle(role)+' · '+roleName(s,g,role)}
-     detail={(t?.answer||t?.progress||(g.phase==='stopped'?'Stopped':'Waiting for implementation'))+' · '+s.devices[g.host].name}
+     detail={(t?.answer||t?.progress||(g.phase==='stopped'?'Stopped':'Waiting for implementation'))+' · '+s.devices[g.host].name+(g.settings?' · '+settingLabel(g.settings[role]):'')}
      onClick={session?()=>go('tasks',t.id):undefined}/>
    })}
    {check&&<Step icon={check.online?'bolt':'offline'} state={stagingState} title={'Staging checks · '+s.devices[check.task.host].name}

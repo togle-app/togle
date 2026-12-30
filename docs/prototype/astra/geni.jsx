@@ -19,6 +19,7 @@ import {briefFor,PhoneBrief} from './meetings'
 import {mailGroup,releaseState,attention,dependencies,watchRelease} from './attention'
 import {Connection,RoutinePlan,LaunchPlan} from './setup'
 import {useSetup} from './app-control.jsx'
+import {teamDestination,teamWork} from './team-entry.js'
 import {setupIntent} from './app-setup.js'
 
 import {iconFor,inboxKinds,kindOf,roles,postThread,threadRef,openThread,findThread,validThread,prepareBrief,briefStatus} from './mcp'
@@ -117,6 +118,18 @@ export function Geni({hidden}){
  const fresh=!Object.values(s.bindings).some(a=>Object.values(a).some(Boolean))
  function append(text,opts={},typedDraft){
   if(!enabled||!text.trim())return
+  if(!scoped&&!meeting&&!area&&!opts.intent&&device==='desk'){
+   const route=routeText(text)
+   const input=teamDestination(s,device,text,route.account)
+   const goal=!input&&route.intent==='goal'&&!isReleaseRequest(text)&&!normalCommand(text,device)
+   if(input||goal){
+    if(typedDraft)setDraft(typedDraft)
+    return show('roomSetup',{...(input||teamWork(text)),account:route.account,onSaved:()=>{
+     if(typedDraft)setDraft('')
+     setGeni(false)
+    }})
+   }
+  }
   const agents=!scoped&&!meeting&&!area&&!opts.intent&&setupIntent(text)
   if(agents){
    if(typedDraft)setDraft(typedDraft)
@@ -173,7 +186,7 @@ export function Geni({hidden}){
   if(cmd?.kind==='sourceChecks')return show('checkStatus',{kind:cmd.service==='cal'?'calendar':'inbox',service:cmd.service,account:cmd.account||cli?.account,computer:cmd.computer})
   if(cmd?.kind==='page')return go(cmd.page,null,cmd.extra)
   if(cmd?.kind==='settings')return show('settings',{host,...cmd})
-  if(cmd?.kind==='planner')return show('planGoal')
+  if(cmd?.kind==='team')return show('roomSetup')
   if(cmd?.kind==='clear')return reviewClear()
   if(cmd?.kind==='answer')opts={...opts,intent:cmd.intent,filter:cmd.filter}
   else if(cmd)return show('assistantReview',{host,profile:prefs.profile,stage:setDraft,...cmd})
@@ -268,7 +281,7 @@ export function Geni({hidden}){
   area?.page==='inbox'?[['What needs a reply?','inbox','summary'],['Draft a reply','reply','reply'],['Check inbox sources','plug','areaSources']]:
   area?.page==='meetings'?[['Plan my day','calendar2','agenda'],['Find 30 free minutes','clock','free'],['Prepare for a meeting','geniSpark','brief']]:
   page==='devices'?[...computers(s).slice(0,3).map(id=>['What depends on '+s.devices[id].name+'?',s.devices[id].icon,'impact']),['Check my agents','terminal','work']]:
-  !useLocal?[['What needs my attention?','inbox','summary'],['Prepare my next meeting','calendar2','brief'],['Plan a goal','branch','planner']]:
+  !useLocal?[['What needs my attention?','inbox','summary'],['Prepare my next meeting','calendar2','brief'],...(device==='desk'?[['New team','hash','team']]:[])]:
   page==='inbox'&&item?.id==='ship'?[['Can we ship on Friday?','bolt','release'],['Draft a reply','reply','reply'],['Summarize this email','mail','thread']]:
   page==='inbox'&&item?[['Summarize this '+(item.channel?'thread':'email'),kindOf(item),'thread'],['Draft a reply','reply','reply'],item.channel?['Create a task','tasks','newTask']:['Find a meeting time','calendar2','schedule']]:
   page==='meetings'?[['Prepare me for this meeting','geniSpark','brief'],['Find a new time','clock','move'],['What should I ask?','calendar2','brief']]:
@@ -337,7 +350,7 @@ export function Geni({hidden}){
    {!thread.length?<div className="g-welcome">
     {taskManager&&taskList?<TaskWelcome view={taskList}/>:<><h2>{inTasks?v.taskTab==='suggested'?'What’s worth adding?':taskArea?'What should run next?':'What needs attention?':fresh?'What can I set up?':area?.page==='inbox'?'What needs attention?':area?'How does your day look?':useLocal?'How can I help here?':'How can I help?'}</h2>
     <p>{taskArea?v.taskTab==='suggested'?'I can explain each idea and show where it came from.':'Describe a task and a time, or check what’s scheduled.':scoped?sourceRef.kind==='cal'?'This chat stays with the event. Live audio and private questions stay separate.':'This conversation stays with the original thread.':fresh?'Ask about your work or connect an account.':area?area.agents.length?(areaPage==='inbox'?'I can find what needs a reply and draft it for you.':'I can find time or prepare your next meeting.'):'Connect an account to get started.':useLocal?'Ask about the selected session or remove its context.':'Tell me what you need. Add a time to schedule it.'}</p></>}
-    {prefs.suggestions&&suggestions.map(([title,icon,intent])=><button key={title} className="g-option" onClick={()=>intent==='planner'?show('planGoal'):append(title,{intent})}><I n={icon} s={17}/>{title}<span className="grow"/><I n="arrowNE" s={14}/></button>)}
+    {prefs.suggestions&&suggestions.map(([title,icon,intent])=><button key={title} className="g-option" onClick={()=>intent==='team'?show('roomSetup'):append(title,{intent})}><I n={icon} s={17}/>{title}<span className="grow"/><I n="arrowNE" s={14}/></button>)}
     {!scoped&&!area&&!inTasks&&!fresh&&!useLocal&&prefs.suggestions&&<div className="extra-prompts"><button onClick={()=>append('Set up a morning briefing',{intent:'routine'})}><I n="sun" s={16}/>Set up a morning briefing</button></div>}
    </div>:<>{thread.map((entry,index)=><div key={entry.id} className={'g-turn '+(index===thread.length-1?'current-turn':'')}>
     <div className="ask-bubble">{entry.text}</div>
@@ -489,10 +502,9 @@ function Answer({entry:q,append}){
    <Btn kind="soft" onClick={()=>show('goalDetails',{release:true})}>View plan</Btn></>
   const existing=s.goals.find(g=>goalVisible(s,g,device)&&g.title===text&&!['done','stopped'].includes(g.phase))
   if(existing)return <Btn kind="soft" onClick={()=>show('goalDetails',{id:existing.id})}>View plan</Btn>
-  return <><h3>Proposed steps</h3>
-   <p>1. Prepare a local change.<br/>2. Ask another agent to review it.{linked&&<><br/>3. Recheck staging and draft Maya’s reply.</>}</p>
-   <p>I’ll suggest a plan for you to review before work starts. Nothing will be sent.</p>
-   <Btn kind="primary" icon="branch" onClick={()=>show('planGoal',{text,account,release:linked})}>Review plan</Btn></>
+  return <><h3>Work with a team</h3>
+   <p>{linked?'Implement the fix, get an independent review, then check staging and draft Maya’s reply.':'Check the agents and their roles before sending your request.'}</p>
+   <Btn kind="primary" icon="hash" onClick={()=>show('roomSetup',{...teamWork(text,linked),account})}>Review team</Btn></>
  }
  if(intent==='release'){
   const check=releaseState(s,device)
@@ -500,7 +512,7 @@ function Answer({entry:q,append}){
   if(!check||account==='personal')return <p>No shared release session is available for this request.</p>
   return <><h3>{check.summary}</h3><Host id={check.session.host}/>
    <p>{!check.online?s.devices[check.task.host].name+' is offline. Last result at '+check.checkedAt+'.':check.fixing?'A repair is in progress. Wait for staging before confirming Friday.':check.failed?'The New York CSV export failed on staging. Hold off on confirming Friday.':check.complete?'The CSV export passed. Confirm the release date with the team before promising it.':check.ready?'One export check is still running. Wait for its result before confirming Friday.':'The last check is paused.'}</p>
-   {check.online&&check.failed&&!check.fixing?<Btn kind="primary" onClick={()=>show('planGoal',{release:true})}>Plan a fix</Btn>:<Btn kind="text" onClick={()=>show('goalDetails',{release:true})}>View plan</Btn>}
+   {check.online&&check.failed&&!check.fixing?<Btn kind="primary" onClick={()=>show('roomSetup',{verified:true,release:true})}>Plan a fix</Btn>:<Btn kind="text" onClick={()=>show('goalDetails',{release:true})}>View plan</Btn>}
    <Btn kind="outline" icon="terminal" onClick={()=>go('agents',check.session.id,{terminalOnly:true})}>View checks</Btn>
    {msg&&!answered(s)&&<>
     {check.online&&check.ready&&check.available&&!check.complete&&(check.watching?<p>I’m waiting for the last check. Nothing will be sent.</p>:<Btn kind="soft" onClick={()=>change(d=>watchRelease(d,device))}>Watch checks</Btn>)}

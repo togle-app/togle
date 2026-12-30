@@ -1,7 +1,9 @@
 import {openProject} from './projects.js'
-import {CheckAction} from './work-evidence.jsx'
+import {CheckAction,CheckProgress} from './work-evidence.jsx'
+import {checkCommand} from './work-evidence.js'
+import {checkTurn} from './model.js'
 import {TerminalPrompt} from './terminal-prompt'
-import {submitPrompt,writePrompt,userFirst,interruptMessages} from './terminal-talk.js'
+import {submitPrompt,writePrompt,userFirst,interruptMessages,leadExample} from './terminal-talk.js'
 import React,{useRef,useState,useEffect,useLayoutEffect} from 'react'
 import {accounts,computers,visible,profilesFor,uid,isAI,agentPane,canWrite,newPane,tabName,prepareOutput,taskGroup} from './model'
 import {useDesk,MobileActions,ToolMark,Btn,Empty,Top,Status,Host,Dot,Orb,I} from './ui'
@@ -9,21 +11,24 @@ import {finishRelease,releaseState} from './attention'
 import {Explorer} from './explorer'
 import {fullPath} from './projects'
 import {Devices} from './tasks'
-import {commandOffer,sessionStatus,sessionVisible,archivedOn} from './session-state.js'
+import {commandOffer,sessionStatus,sessionVisible,archivedOn,sessionEntries,forkOriginal,historyEvents,forkTerminal,forkTitle} from './session-state.js'
+import {SavedSession} from './session-continue'
 import {SessionPermissionSwitch} from './session-permission.jsx'
+import {selectedTeam} from './delegation.js'
 import {supportsSessionPermission} from './session-permission.js'
 
 export function Agents(){
  const {s,v,device,show,go,navigate}=useDesk()
- const all=s.sessions.filter(x=>sessionVisible(s,device,x)&&(v.host==='all'||v.host===x.host))
+ const all=sessionEntries(s,device).filter(x=>v.host==='all'||v.host===x.host)
  const hasArchive=!v.agentQuery&&v.agentFilter==='all'&&computers(s).some(id=>(v.host==='all'||id===v.host)&&archivedOn(s,device,id).length)
  const status=x=>sessionStatus(s,device,x)
- const rows=all.filter(x=>{
-  const state=status(x)
+ const matching=all.filter(x=>{
+  const state=x.readOnly?'idle':status(x)
   const match=v.agentFilter==='all'||v.agentFilter===state||v.agentFilter==='waiting'&&state==='paused'
   const profile=s.profiles.find(p=>p.host===x.host&&p.id===agentPane(x)?.profile)
-  return match&&[x.title,x.project,...x.tabs.map(t=>t.type),s.devices[x.host].name,accounts[x.account].name,profile?.label,profile?.id].filter(Boolean).join(' ').toLowerCase().includes(v.agentQuery.trim().toLowerCase())
+  return match&&[x.readOnly?forkTitle(x):x.title,x.project,x.tool,...x.tabs.map(t=>t.type),s.devices[x.host].name,accounts[x.account].name,profile?.label,profile?.id].filter(Boolean).join(' ').toLowerCase().includes(v.agentQuery.trim().toLowerCase())
  })
+ const rows=[...new Set(matching.map(x=>x.readOnly?forkTerminal(s,device,x)||x:x))]
  // Filters affect the browser. Selecting any row opens that project session.
  const current=all.find(x=>x.id===v.agentId)||all[0]
  React.useEffect(()=>{if(v.agentId!==current?.id)navigate({agentId:current?.id,paneId:v.lastPane?.[current?.id]})},[current?.id,v.agentId])
@@ -41,13 +46,44 @@ export function Agents(){
  </div>
  <div className="listfoot"><button className="row" onClick={()=>show('usage')}><I n="usage"/>Agent usage <span className="grow"/><I n="right" s={14}/></button></div>
  </section>
- <section className="detail terminal-detail">{current?<><SessionHeader x={current} status={status(current)}/><Terminal key={current.id} x={current}/></>:<><Top><span className="grow">Sessions</span></Top><Empty icon="terminal" title="Open a terminal" text="Choose an agent or start with a plain shell."/></>}</section>
+ <section className="detail terminal-detail">{current?.readOnly?<ForkHistory x={current}/>:current?<><SessionHeader x={current} status={status(current)}/><Terminal key={current.id} x={current}/></>:<><Top><span className="grow">Sessions</span></Top><Empty icon="terminal" title="Open a terminal" text="Choose an agent or start with a plain shell."/></>}</section>
+ </>
+}
+
+function ForkHistory({x}){
+ const {s,device,narrow,go,panel,setPanel}=useDesk()
+ const original=forkOriginal(s,device,x)
+ const managed=forkTerminal(s,device,x)
+ const turns=historyEvents(x),earlier=turns.filter(e=>e.inherited)
+ const showEvent=e=><div className="rmp-turn" key={e.id}>
+  {e.origin==='person'?<p>{e.text}</p>:<><b>{e.origin==='agent'?<><ToolMark name={x.tool}/>{x.tool}</>:'Imported message'}</b><div>{e.text}</div></>}
+ </div>
+ return <>
+  <Top className="sessiontop">
+   {!narrow&&<Btn icon="sidebar" label={panel?'Hide session list':'Show session list'} onClick={()=>setPanel(!panel)}/>}
+   <div className="grow headtitle"><strong className="ellipsis">{forkTitle(x)}</strong>
+    <div className="meta"><ToolMark name={x.tool} s={15}/>{x.tool}<span>·</span>Read only</div>
+   </div>
+   {narrow&&<MobileActions/>}
+  </Top>
+  <div className="grow scroller" aria-label="Saved conversation">
+   <div className="fork-history">
+    <div className="row wrap fork-origin">
+     <div className="grow">{managed?managed.title:original?'Separate conversation from '+original.title:'Saved conversation'}
+      <div className="meta">Started at {x.time}{managed?' · Shares this terminal':''}</div>
+     </div>
+     {original&&<Btn kind="outline" onClick={()=>go('agents',original.id,{host:'all',terminalOnly:true})}>{managed?'Open terminal':'Open original'}</Btn>}
+    </div>
+    {!!earlier.length&&<details className="fork-earlier"><summary>Earlier messages{original?' from '+original.title:''}</summary>{earlier.map(showEvent)}</details>}
+    {turns.filter(e=>!e.inherited).map(showEvent)}
+   </div>
+  </div>
  </>
 }
 
 function SessionTaskActions({x,task}){
  const {s,device,show,go}=useDesk()
- const writer=!x.frozen&&canWrite(s,x.host,device)
+ const writer=!x.closed&&!x.frozen&&canWrite(s,x.host,device)
  if(!task)return writer?<Btn kind="outline" icon="link" label="Link task" disabled={!writer} onClick={()=>show('linkTask',{groupId:x.id})}><span className="link-text">Link task</span></Btn>:null
  return <div className="row task-link">
   <Btn kind="soft" icon="tasks" label="Open task" onClick={()=>go('tasks',task.id)}><span className="optional">Open task</span></Btn>
@@ -57,19 +93,21 @@ function SessionTaskActions({x,task}){
 
 function SessionHeader({x,status}){
  const {s,device,show,narrow,focus,setFocus,panel,setPanel}=useDesk()
+ const team=selectedTeam(s,x)
+ const count=s.rooms?.filter(r=>r.members.includes(x.id)).length||0
  const agent=agentPane(x)
- const invite=agent&&device==='desk'&&!x.frozen
+ const invite=agent&&device==='desk'&&!x.frozen&&!x.closed
  const task=s.tasks.find(t=>t.id===x.taskId&&taskGroup(s,t)===x)
  return <Top className="sessiontop">
   {!narrow&&!focus&&<Btn icon="sidebar" label={panel?'Hide session list':'Show session list'} onClick={()=>setPanel(!panel)}/>}
   <div className="grow headtitle"><strong className="ellipsis">{x.title}</strong>
-   <div className="meta"><Host id={x.host}/><span>·</span>{accounts[x.account].name}{agent&&!narrow&&<span className="ellipsis agent-profile">· {s.profiles.find(p=>p.id===agent.profile&&p.host===x.host&&p.tool===agent.type)?.label||agent.profile}</span>}</div>
+   <div className="meta">{agent&&count>0&&device==='desk'&&<button className="level-link" title="Team roles and levels" onClick={()=>show('agentLevels',{id:x.id})}><span className="ellipsis">{team?'#'+team.name+' · Level '+team.levels[x.id]:count===1?'1 team':count+' teams'}</span><I n="chevron" s={12}/></button>}<Host id={x.host}/><span>·</span>{accounts[x.account].name}{agent&&!narrow&&<span className="ellipsis agent-profile">· {s.profiles.find(p=>p.id===agent.profile&&p.host===x.host&&p.tool===agent.type)?.label||agent.profile}</span>}</div>
   </div>
   {!focus&&<>
-   {!narrow&&task&&<span className="sessioninfo row"><Status value={status}/></span>}
+   {!narrow&&task&&<span className="sessioninfo row"><Status value={x.closed?'stopped':status}/></span>}
    {narrow&&<MobileActions/>}
    {agent&&device==='desk'&&<Btn icon="folder" label="Project instructions" onClick={()=>show('rules',{id:x.id})}/>}
-   {invite&&<Btn icon="hash" label="Add to room" disabled={!canWrite(s,x.host,device)} onClick={()=>show('roomSetup',{invite:x.id})}/>}
+   {invite&&!count&&<Btn icon="hash" kind="soft" label="New team" disabled={!canWrite(s,x.host,device)} onClick={()=>show('roomSetup',{lead:x.id})}>{!narrow&&"New team"}</Btn>}
    <SessionTaskActions x={x} task={task}/>
   </>}
   <Btn icon={focus?'shrink':'expand'} label={focus?'Leave focus mode':'Focus terminal'} onClick={()=>setFocus(!focus)}/>
@@ -91,8 +129,9 @@ function Terminal({x}){
   if(el&&tabBar.current.offsetWidth)el.scrollIntoView({block:'nearest',inline:'nearest'})
  },[selected.id])
  const online=s.live[x.host]&&(device!=='phone'||s.live.phone)
- const writer=!x.frozen&&canWrite(s,x.host,device)
+ const writer=!x.closed&&!x.frozen&&canWrite(s,x.host,device)
  const agent=agentPane(x)
+ const forks=s.forkHistory?.filter(h=>forkTerminal(s,device,h)===x)||[]
  const task=s.tasks.find(t=>t.id===x.taskId&&taskGroup(s,t)===x)
  const question=task?.status==='waiting'&&task.choices?.length>0
  const stopped=task?.id==='api'&&!!s.release.stopped
@@ -104,12 +143,12 @@ function Terminal({x}){
  // to the viewer, so opening a phone tab cannot collapse a desktop split.
  const layout=v.terminalLayouts?.[x.id]||x
  const setLayout=next=>navigate(old=>({terminalLayouts:{...old.terminalLayouts,[x.id]:next}}))
- const split=canSplit&&x.tabs.length>1?layout.split:false
+ const split=!x.closed&&canSplit&&x.tabs.length>1?layout.split:false
  const side=selected!==x.tabs[0]?selected:x.tabs.find((t,i)=>i&&t.id===layout.side)||x.tabs.at(-1)
  const shown=split?[x.tabs[0],side]:[selected]
  const patch=fn=>change(d=>{
   const session=d.sessions.find(y=>y.id===x.id)
-  if(!session?.frozen&&sessionVisible(d,device,session)&&session.host===x.host&&session.account===x.account&&session.project===x.project&&canWrite(d,session.host,device))fn(session)
+  if(!session?.closed&&!session?.frozen&&sessionVisible(d,device,session)&&session.host===x.host&&session.account===x.account&&session.project===x.project&&canWrite(d,session.host,device))fn(session)
  })
  const host=s.devices[x.host]
  function add(split=false){
@@ -161,8 +200,9 @@ function Terminal({x}){
  }
  return <>
  {x.id==='prior-checkout'&&selected===agent&&<div className="terminal-alert row"><CheckAction x={x}/></div>}
+ {selected===agent&&checkTurn(s,x.id)&&<div className="terminal-alert row" role="status">{device==='desk'?<CheckProgress run={checkTurn(s,x.id)}/>:<span>Check in progress on {host.name}. Your draft is saved.</span>}</div>}
  {x.returned&&<div className="terminal-alert row"><span className="grow">{x.returned} Draft preserved.</span><Btn kind="text" onClick={()=>go('tasks',x.previousTask||x.taskId)}>View task</Btn></div>}
- {x.frozen?<div className="terminal-alert row"><I n="lock"/><span className="grow">Edits paused · Draft preserved{task?.handoff?.schedule?' · Typing cancels the 3 PM resume':''}</span><Btn kind="text" onClick={()=>go('tasks',x.previousTask||x.taskId)}>View task</Btn></div>:!writer&&<div className="terminal-alert row"><I n={!online?'offline':'lock'}/><div className="grow">{!online?'Offline · Last screen only.':'Read only · Terminal input is off.'}</div><Btn kind="text" onClick={()=>show('settings',{tab:'devices',host:x.host})}>Devices</Btn></div>}
+ {x.frozen?<div className="terminal-alert row"><I n="lock"/><span className="grow">Edits paused · Draft preserved{task?.handoff?.schedule?' · Typing cancels the 3 PM resume':''}</span><Btn kind="text" onClick={()=>go('tasks',x.previousTask||x.taskId)}>View task</Btn></div>:!writer&&!x.closed&&<div className="terminal-alert row"><I n={!online?'offline':'lock'}/><div className="grow">{!online?'Offline · Last screen only.':'Read only · Terminal input is off.'}</div><Btn kind="text" onClick={()=>show('settings',{tab:'devices',host:x.host})}>Devices</Btn></div>}
  {writer&&question&&shown.includes(agent)&&<div role="status" className="terminal-alert row"><div className="grow">The agent needs an answer before it can continue.</div><Btn kind="text" onClick={()=>go('tasks',task.id)}>Open question</Btn></div>}
  {writer&&stopped&&shown.includes(agent)&&<div role="status" className="terminal-alert row"><div className="grow">Resume staging from the original task before sending another request.</div><Btn kind="text" onClick={()=>go('tasks',task.id)}>Review checks</Btn></div>}
  {online&&pending&&<div role="status" className="terminal-alert row">
@@ -171,7 +211,11 @@ function Terminal({x}){
  </div>}
  <div className="terminaltool row">
  <div ref={tabBar} className="termtabs grow">{x.tabs.map((t,i)=><div key={t.id} className={'termtab row '+(selected.id===t.id?'active':'')}><button aria-pressed={selected.id===t.id} title={t.profile||fullPath(x.host,t.cwd)} onClick={()=>choose(t.id)}><ToolMark name={t.type} s={14}/>{tabName(x,t)}</button>{i>0&&!isAI(t.type)&&writer&&<button aria-label={'Close shell '+i} onClick={()=>remove(t.id)}><I n="smallX" s={13}/></button>}</div>)}</div>
- {selected===agent&&['Codex','Claude Code'].includes(agent?.type)&&<Btn kind="soft" onClick={()=>read(!conversation)}>{conversation?'Terminal':'Chat'}</Btn>}
+ {selected===agent&&forks.length===1?<Btn kind="soft" onClick={()=>go('agents',forks[0].id)}>History</Btn>:
+ selected===agent&&forks.length>1?<select aria-label="Conversation history" value="" onChange={e=>{if(e.target.value)go('agents',e.target.value)}}>
+  <option disabled value="">History</option>
+  {forks.map(h=><option key={h.id} value={h.id}>{forkTitle(h)}</option>)}
+ </select>:selected===agent&&(!x.closed||!x.recovery||conversation)&&['Codex','Claude Code'].includes(agent?.type)&&<Btn kind="soft" onClick={()=>read(!conversation)}>{conversation?'Terminal':'Chat'}</Btn>}
  <Btn icon="plus" label="New shell tab" onClick={()=>add()} disabled={!writer}/>
  {canSplit&&<><Btn icon="split" label="Split right" kind={split==='right'?'soft':''} onClick={()=>toggleSplit('right')} disabled={!writer}/><Btn icon="splitDown" label="Split down" kind={split==='down'?'soft':''} onClick={()=>toggleSplit('down')} disabled={!writer}/></>}
  <Btn icon="search" label="Find in terminal" onClick={()=>{setFind(!find);setTerm('')}}/>
@@ -179,9 +223,9 @@ function Terminal({x}){
  {find&&<div className="findterm row"><I n="search"/><input autoFocus placeholder="Find text on screen" value={term} aria-label="Find text on screen" onChange={e=>setTerm(e.target.value)} onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();setTerm('');setFind(false)}}}/><Btn icon="smallX" label="Close terminal search" onClick={()=>{setFind(false);setTerm('')}}/></div>}
  <div ref={wrap} className={'terminalwrap grow '+(split||'single')} style={{'--ratio':splitPct+'%'}}>{shown.map((t,i)=><React.Fragment key={t.id}>
  {i===1&&<div className="termdrag" role="separator" tabIndex={0} aria-label="Resize terminal panes" onPointerDown={startResize} onDoubleClick={()=>resize(50)} onKeyDown={e=>{if(e.key.startsWith('Arrow'))resize(Math.max(24,Math.min(76,splitPct+(['ArrowRight','ArrowDown'].includes(e.key)?4:-4))))}}/>}
- <Pane chat={conversation&&t===agent} x={x} pane={t} active={t.id===selected.id} activate={()=>choose(t.id)} write={writer&&!(locked&&t===agent)} patch={patch} term={term} split={!!split}/>
+ <Pane chat={conversation&&t===agent} onRead={()=>read(true)} x={x} pane={t} active={t.id===selected.id} activate={()=>choose(t.id)} write={writer&&!(locked&&t===agent)} patch={patch} term={term} split={!!split}/>
  </React.Fragment>)}</div>
- <div className="termfoot row"><Dot color={online?'teal':'grey'}/><span>{online?'Connected':'Offline'}</span>{!x.frozen&&selected===agent&&supportsSessionPermission(x)&&<SessionPermissionSwitch x={x}/>}<span className="optional inline"><I n="branch" s={13}/>build</span><span className="grow"/>{task?.id==='api'&&s.drafts.ship?.trim()&&s.inbox.some(m=>m.id==='ship')?<button className="return-reply" onClick={()=>show('send',{mailId:'ship',account:'work',text:s.drafts.ship})}><I n="mail" s={14}/>Review reply</button>:agent&&writer&&!locked&&!isAI(selected.type)&&selected.log.length>0?<button className="ask-master" title="Add the last command and its output to this agent’s draft" onClick={askMaster}><ToolMark name={x.tool} s={14}/>Ask {x.tool}</button>:<span className="term-simulation">Simulated terminal</span>}<button onClick={()=>show('commands')} aria-label="Terminal shortcuts"><I n="keyboard"/></button></div>
+ <div className="termfoot row"><Dot color={online&&!x.closed?'teal':'grey'}/><span>{x.closed?'Stopped':online?'Connected':'Offline'}</span>{!x.closed&&!x.frozen&&selected===agent&&supportsSessionPermission(x)&&<SessionPermissionSwitch x={x}/>}<span className="optional inline"><I n="branch" s={13}/>build</span><span className="grow"/>{task?.id==='api'&&s.drafts.ship?.trim()&&s.inbox.some(m=>m.id==='ship')?<button className="return-reply" onClick={()=>show('send',{mailId:'ship',account:'work',text:s.drafts.ship})}><I n="mail" s={14}/>Review reply</button>:agent&&writer&&!locked&&!isAI(selected.type)&&selected.log.length>0?<button className="ask-master" title="Add the last command and its output to this agent’s draft" onClick={askMaster}><ToolMark name={x.tool} s={14}/>Ask {x.tool}</button>:<span className="term-simulation">Simulated terminal</span>}<button onClick={()=>show('commands')} aria-label="Terminal shortcuts"><I n="keyboard"/></button></div>
  </>
 }
 function example(x,p,s){
@@ -194,7 +238,7 @@ function example(x,p,s){
  if(x.id==='release')return [...out,['prompt-line','› Draft customer release notes'],['',''],['','• Reading the changes since the last release…'],['subtle','  $ git log --oneline -8']]
  if(x.id==='api')return [...out,['prompt-line','› Verify the Friday release'],['',''],['ok-line','GET  /health   200   18ms'],['ok-line','GET  /export   200   47ms'],['subtle','  $ pnpm test release   · staging · '+(s.release.reportRevision||s.release.revision)],[s.release.passed===s.release.total?'ok-line':'accent-line','  '+s.release.passed+' of '+s.release.total+' checks passed'],['',s.release.reportRevision?'Earlier build · No verified staging result for '+s.release.revision:s.release.failed?'✗ New York CSV export failed on staging.':s.release.passed===s.release.total?'✓ CSV export verified. Ready for review.':s.release.stopped?'Staging checks stopped. Resume checks from the task.':'Checking the final export…']]
  if(x.id==='web')return [...out,['prompt-line','› Suggest a welcome headline'],['',''],['','Should I focus on first-time visitors or people coming back to the app?']]
- return [...out,['','Ready for your instructions.'],['subtle','Type help to see the sample commands.']]
+ return checkTurn(s,x.id)||p.log.length?out:[...out,['','Ready for your instructions.'],['subtle','Type help to see the sample commands.']]
 }
 function respond(s,x,p,cmd){
  const k=cmd.trim().toLowerCase()
@@ -211,7 +255,7 @@ function respond(s,x,p,cmd){
  if(k.startsWith('echo '))return [cmd.slice(5)]
  return isAI(p.type)?['Sample request received in '+x.title+'. No agent was contacted.','Type help for interactive commands.']:['This command is outside the preview. Try help.']
 }
-function Pane({chat,x,pane,write,active,activate,patch,term,split}){
+function Pane({chat,onRead,x,pane,write,active,activate,patch,term,split}){
  const {s,v,go,change,device,run,ask,navigate,notify}=useDesk()
  const busyPorts=s.sessions.filter(o=>o.host===x.host).flatMap(o=>o.tabs.map(t=>t.port)).filter(Boolean)
  const occupied=pane.log.at(-1)?.occupied
@@ -227,7 +271,8 @@ function Pane({chat,x,pane,write,active,activate,patch,term,split}){
   if(v.focusPrompt===x.id&&write&&active&&box.current?.offsetWidth){box.current.focus({preventScroll:true});navigate({focusPrompt:null})}
  },[v.focusPrompt,x.id,write,active])
  function setText(value){change(d=>writePrompt(d,key,value))}
- const lines=pane.clear?[]:example(x,pane,s)
+ const saved=x.closed&&(x.conversation==='first'||x.recovery&&!chat)
+ const lines=pane.clear||saved?[]:example(x,pane,s)
  for(const log of pane.log){
   lines.push(['prompt-line','› '+log.cmd],
    ...log.lines.map(t=>[log.grid?'grid-line':t.startsWith('✓')||t.startsWith('+')?'ok-line':t.startsWith('-')?'red':'',t]))
@@ -258,7 +303,9 @@ function Pane({chat,x,pane,write,active,activate,patch,term,split}){
   const result=cmd==='^C'?[]:port?conflict?['Port '+port+' is already in use on '+s.devices[x.host].name+'.']:['Preview server · localhost:'+port,'Ctrl+C to stop']:verify?['Checking the release suite…',releaseState(s,device)?.ready?'✓ All '+s.release.total+' checks passed':'Check paused. Review the linked task.']:respond(s,x,pane,cmd)
   if(verify)change(d=>finishRelease(d,device))
   const linked=x.taskId&&pane===agentPane(x)&&s.tasks.find(t=>t.id===x.taskId&&taskGroup(s,t)===x)
-  const message=linked&&result[0]?.startsWith('Sample request received')
+  // Follow-up questions belong in this terminal. They do not rerun or reopen
+  // a finished check, even while a separate reply to the requester is pending.
+  const message=linked&&!linked.proof?.source&&linked.status!=='done'&&result[0]?.startsWith('Sample request received')
   if(message&&linked.status==='working'){notify('The current turn is still running. Your draft stays here.');return}
   if(message&&!run(linked.id,cmd,undefined,x.id)){notify('This turn could not start. Your draft is saved.');return}
   patch(session=>{
@@ -276,9 +323,17 @@ function Pane({chat,x,pane,write,active,activate,patch,term,split}){
  }
  const keyboard=(e,warn)=>{
   if(e.nativeEvent.isComposing||!write)return
+  const check=pane===agentPane(x)&&checkTurn(s,x.id)
+  if(check&&(e.key==='Escape'||e.ctrlKey&&e.key.toLowerCase()==='c'&&!window.getSelection()?.toString()&&e.target.selectionEnd===e.target.selectionStart)){
+   e.preventDefault();e.stopPropagation()
+   if(device!=='desk'){notify('Stop this check on your computer.');return}
+   if(change(d=>checkCommand(d,device,check,'stop')))notify('Check stopped. Your draft is saved.')
+   return
+  }
   if(e.key==='Enter'){
    e.preventDefault()
-   if(isAI(pane.type)&&text.trim()&&(!recalling&&s.promptRefs?.[key]?.length||/^\s*(?:please\s+)?(?:ask|work with|talk to|message)\s+/i.test(text))){
+   if(check){notify('Finish or stop the check first. Your draft is saved.');return}
+   if(isAI(pane.type)&&text.trim()&&(!recalling&&s.promptRefs?.[key]?.length||s.deliveryExample==='leader'&&text.trim()===leadExample||/^\s*(?:please\s+)?(?:ask|work with|talk to|message)\s+/i.test(text))){
     const result=change(d=>submitPrompt(d,device,x.id,text,recalling))
     if(result){if(result.error)warn(result.error);else setPos(-1);return}
    }
@@ -305,18 +360,23 @@ function Pane({chat,x,pane,write,active,activate,patch,term,split}){
   if(!term||i===-1)return t
   return <>{t.slice(0,i)}<mark>{t.slice(i,i+term.length)}</mark>{t.slice(i+term.length)}</>
  }
- return <div className={'pane '+(active?'is-active':'')} onClick={()=>{if(!window.getSelection()?.toString()){if(!active)activate();if(write)box.current?.focus()}}}>
+ return <div className={'pane '+(active?'is-active ':'')+(saved||chat?'conversation-pane':'')} onClick={()=>{if(!window.getSelection()?.toString()){if(!active)activate();if(write)box.current?.focus()}}}>
  {split&&<div className="panehead"><I n="terminal" s={13}/>{pane.type}</div>}
  <div className={'term-scroll scroller'+(chat?' rmp-chat':'')} ref={node}>
- {chat?<Conversation {...{x,pane,s,highlight}}/>:lines.map(([name,text],idx)=><div className={'termline '+name} key={idx}>{highlight(text)||'\u00a0'}</div>)}
+ {saved?<SavedSession x={x} onRead={onRead}/>:chat?<Conversation {...{x,pane,s,highlight}}/>:lines.map(([name,text],idx)=><div className={'termline '+name} key={idx}>{highlight(text)||'\u00a0'}</div>)}
  {occupied&&write&&<div className="port-help row wrap"><Btn kind="soft" onClick={()=>send('npm run dev -- --port '+unused)}>Use port {unused}</Btn>
  <Btn kind="text" onClick={()=>ask('Explain this port conflict',{intent:'explain',agentId:x.id,paneId:pane.id})}><Orb s={18}/>Ask Geni</Btn></div>}
  </div>
- <TerminalPrompt {...{x,pane,write,box,text,keyboard,activate,active,recalling}} draftKey={key} resetHistory={()=>setPos(-1)}/>
+ {!saved&&<TerminalPrompt {...{x,pane,write,box,text,keyboard,activate,active,recalling}} draftKey={key} resetHistory={()=>setPos(-1)}/>}
  </div>
 }
 
 function Conversation({x,pane,s,highlight}){
+ if(x.closed&&x.recovery)return <div>
+  <div className="meta">Messages saved by Togle</div>
+  {pane.log.map((item,i)=><div className="rmp-turn" key={i}><p>{highlight(item.cmd||'')}</p></div>)}
+  {x.recovery.state==='verified'&&<div className="meta">Continue to load replies from the original {pane.type} conversation.</div>}
+ </div>
  const t=s.tasks.find(t=>t.id===x.taskId&&taskGroup(s,t)===x)
  const first=x.id==='store'||x.id==='web'||x.id==='api'||x.id==='release'
  const turns=[...first&&t?[{cmd:t.prompt,lines:[t.answer||t.progress||'Waiting for an answer.']}]:[],...pane.log]

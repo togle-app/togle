@@ -26,7 +26,7 @@ export const actions={
  'tasks.create':action('Create a task',
   'Add one task without assigning an agent, scheduling a run or editing files.',
   object({account,title:short(120)}),object({created:{const:true}}),{account:'work',title:'Check the export on staging'}),
- 'rooms.create':action('Create a room',
+ 'teams.create':action('Create a team',
   'The owner can include eligible local sessions from one account. No old history, invitations to other people or messages are included.',
   object({account,name:short(60)}),object({members:count}),{account:'work',name:'release'}),
  'inbox.draft':action('Prepare an email draft',

@@ -1,4 +1,5 @@
-// Simulated session YOLO. A switch belongs to one supported master CLI.
+// A switch belongs to the originating session. Its assignments carry
+// the same mode for that task only, including when delegated again.
 // Paired windows can only operate the switch they acquired. The execution
 // host can always turn off its own session. No command is run by this module.
 import {agentPane,canWrite,taskGroup,uid} from './model.js'
@@ -102,7 +103,8 @@ export function leavePermissionWindow(s,device,id,windowId){
 }
 
 function approveEligibleExample(s,x){
- // The receiving session keeps the settings the person selected, regardless of sender.
+ // This verifier only handles this session’s own pending command.
+ // A delegated turn has its own scoped verifier in delegation.js.
  // Reuse the exact live command verifier. A transcript, question or request
  // which cannot be shown completely never becomes an approval here.
  const device=x.yolo.device

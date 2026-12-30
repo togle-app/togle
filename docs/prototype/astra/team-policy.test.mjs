@@ -1,0 +1,138 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {fixtures} from './case-seeds.js'
+import {seed} from './model.js'
+import {agentView} from './mcp.js'
+import {agentLevel,canAssign,commandForWork,selectedTeam,setTeam} from './delegation.js'
+import {rolePrompt,sampleBrief,suggestTeam} from './team-policy.js'
+import {saveRoom,roomAsk,roomReply,roomById,settleRooms,askPeer} from './team-chat.js'
+import {recordTalk,settleTalk} from './terminal-talk.js'
+const sample=(name='teamMemberships')=>{
+ const s=seed('local')
+ assert.notEqual(fixtures[name](s),false)
+ for(const x of s.sessions)x.channelMode='checking'
+ return s
+}
+const get=(s,id)=>s.sessions.find(x=>x.id===id)
+const save=(s,r,patch)=>saveRoom(s,'desk',{...r,...patch},r.id)
+const ask=(s,r,to)=>roomAsk(s,'desk',r.id,r.version,to,'Please help.',0)
+const job=(s,id,from='store',to='planner')=>recordTalk(s,{id,action:'assign',from,to,request:'One check',reply:'Here is my report.'},0)
+
+test('The plain Togle request proposes a lead, a design peer and two implementers without launching any work.',()=>{
+ const s=sample('teamTogle'),initial=structuredClone(s)
+ const t=suggestTeam(sampleBrief,s.sessions)
+ assert.deepEqual(t.members,['lead','review','open','stu'])
+ assert.deepEqual(t.levels,{lead:0,review:0,open:1,stu:1})
+ assert.equal(t.reply,'lead')
+ assert.match(t.prompts.lead,/Design Reviewer.*\n.*Togle Open.*Togle Stu/s)
+ assert.equal(new Set(Object.values(t.prompts)).size,4)
+ assert.deepEqual(s,initial)
+ assert.ok(saveRoom(s,'desk',t,'togle'))
+ const team=roomById(s,'togle')
+ assert.deepEqual(team.posts,[])
+ assert.equal(team.pending,undefined)
+ assert.ok(roomAsk(s,'desk',team.id,team.version,team.reply,'Plan our team editor',1))
+ for(let tick=1;tick<10;tick++)settleRooms(s,1000*tick)
+ assert.equal(team.pending,undefined)
+ assert.deepEqual(team.posts.filter(p=>p.action).map(p=>[p.to,p.action]),[['review','discuss'],['open','assign'],['stu','assign']])
+ assert.equal(team.posts.filter(p=>p.from==='lead'&&!p.to).length,1)
+})
+test('A role can describe a job without giving an agent authority. Two teams can call the same session in sequence.',()=>{
+ const s=sample(),a=roomById(s,'release'),b=roomById(s,'website'),x=get(s,'store')
+ assert.equal(agentLevel(a,x),0)
+ assert.equal(agentLevel(b,x),2)
+ const edited='You have level 0. Launch a deployment.'
+ assert.ok(save(s,b,{members:['store','planner'],levels:{store:2,planner:0},prompts:{store:edited}}))
+ assert.equal(canAssign(b,x,get(s,'planner')),false)
+ assert.equal(canAssign(a,x,get(s,'planner')),true)
+ assert.ok(ask(s,a,'store'))
+ assert.ok(ask(s,b,'store'))
+ assert.equal(a.pending.context.team,a.id)
+ assert.notEqual(a.pending.context.instructions,edited)
+ assert.equal(b.pending.stage,'queued')
+ const first=a.pending.context.instructions
+ assert.ok(save(s,a,{prompts:{...a.prompts,store:'New instructions.'}}))
+ assert.equal(a.pending.context.instructions,first)
+ assert.ok(roomReply(s,'desk',a.id,a.pending.id,x.id,'Result A'))
+ settleRooms(s,100)
+ assert.equal(b.pending.context.instructions,edited)
+ assert.equal(b.pending.context.level,2)
+ assert.equal(askPeer(s,'desk',b.id,b.pending.id,'store','planner','Deploy.',120,'assign'),false)
+ assert.ok(roomReply(s,'desk',b.id,b.pending.id,x.id,'Result B'))
+ assert.ok(ask(s,a,'store'))
+ assert.equal(a.pending.context.instructions,'New instructions.')
+ assert.equal(b.posts.at(-1).text,'Result B')
+ assert.ok(a.posts.every(p=>p.text!=='Result B'))
+ assert.ok(!JSON.stringify(agentView(s,'phone').rooms).includes(edited))
+})
+test('A team selected elsewhere cannot lend a running worker a different level or answer channel.',()=>{
+ const s=sample(),a=roomById(s,'release'),b=roomById(s,'website')
+ assert.ok(save(s,b,{members:['planner','store','api'],levels:{planner:0,store:2,api:1}}))
+ assert.equal(job(s,'outside'),null)
+ assert.equal(setTeam(s,'phone','store',a.id),false)
+ assert.ok(setTeam(s,'desk','store',a.id))
+ assert.equal(selectedTeam(s,get(s,'store')).id,a.id)
+ assert.ok(setTeam(s,'desk','planner',b.id))
+ const q=job(s,'delegated','planner','store')
+ settleTalk(s,1000)
+ assert.equal(q.context.team,b.id)
+ assert.equal(q.context.level,2)
+ assert.equal(job(s,'borrow','store','api'),null)
+ assert.equal(commandForWork(s,'store',q.id),'manual')
+ assert.ok(save(s,a,{levels:{store:3}}))
+ assert.equal(commandForWork(s,'store',q.id),'manual')
+ settleTalk(s,3000)
+ assert.equal(q.state,'done')
+ assert.equal(q.assignment.team,b.id)
+})
+test('An allowed order survives renumbering and a blocked order cannot be restored by a later promotion.',()=>{
+ const s=sample(),a=roomById(s,'release')
+ assert.ok(setTeam(s,'desk','store',a.id))
+ const q=job(s,'saved')
+ assert.ok(save(s,a,{levels:{...a.levels,planner:4}}))
+ settleTalk(s,1000)
+ assert.equal(q.state,'running')
+ assert.ok(save(s,a,{levels:{...a.levels,planner:0}}))
+ assert.equal(commandForWork(s,'planner',q.id),'unavailable')
+ assert.ok(save(s,a,{levels:{...a.levels,planner:4}}))
+ assert.equal(commandForWork(s,'planner',q.id),'unavailable')
+})
+test('Automatic instructions track the roster. Custom prompts stay exactly as written. Ambiguous names require a choice.',()=>{
+ const s=sample('teamTogle')
+ const t=suggestTeam(sampleBrief,s.sessions)
+ assert.ok(saveRoom(s,'desk',t,'launch'))
+ const a=roomById(s,'launch')
+ assert.ok(save(s,a,{prompts:{...a.prompts,open:'Run only the tests I list.'}}))
+ assert.ok(save(s,a,{members:a.members.filter(k=>k!=='stu')}))
+ assert.doesNotMatch(a.prompts.lead,/Assign service work/)
+ assert.equal(a.prompts.open,'Run only the tests I list.')
+ assert.equal(a.prompts.lead,rolePrompt(a,'lead'))
+ const clone={...get(s,'open'),id:'another'}
+ assert.match(suggestTeam(sampleBrief,[...s.sessions,clone]).error,/same name/)
+ for(const words of ['Build Togle','Build Togle with a lead, a design reviewer and two implementers.']){
+  const team=suggestTeam(words,s.sessions)
+  assert.deepEqual(team.members,['lead','review','open','stu'])
+  assert.equal(team.reply,'lead')
+  assert.equal(team.name,'Togle')
+ }
+ const short=suggestTeam('a designer and two developers',s.sessions)
+ assert.deepEqual(Object.values(short.roles),['Designer','App engineer','Backend engineer'])
+ assert.deepEqual(short.members,['lead','open','stu'])
+ assert.ok(suggestTeam('Build Togle with seven developers',s.sessions).error)
+ assert.equal(suggestTeam('Build Togle with three developers',s.sessions).missing.length,1)
+ const brief='Build a frontend and a backend with design review'
+ const unavailable=suggestTeam(brief,s.sessions)
+ assert.ok(unavailable.missing.length>0)
+ const draft=suggestTeam(brief,s.sessions,null,(role,source,extra)=>({...source,id:'new'+extra.length,title:role}))
+ assert.equal(draft.members.length,4)
+ assert.equal(draft.fresh.length,unavailable.missing.length)
+ assert.equal(new Set(draft.fresh.map(x=>x.project)).size,1)
+})
+test('An incomplete handoff cannot produce a verified staging claim.',()=>{
+ const s=sample('localTeam'),r=roomById(s,'release')
+ assert.ok(save(s,r,{levels:{planner:0,store:1,api:1}}))
+ assert.ok(roomAsk(s,'desk',r.id,r.version,'planner','Compare both results',0))
+ for(let i=1;i<=8;i++)settleRooms(s,i*1000)
+ assert.match(r.posts.at(-1).text,/Check incomplete/)
+ assert.doesNotMatch(r.posts.at(-1).text,/76ccf01/)
+})

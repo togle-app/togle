@@ -7,7 +7,7 @@ import {startMeeting,elapsed,pauseMeeting,finishMeeting} from './live.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {seed,agentPane,profilesFor,newPane,newSession,taskGroup,canWrite,linkTask,unlinkTask,prepareOutput,primaryPages,appointments,availableMail,conflict,times,visible,updateTask,scheduleDefaults} from './model.js'
-import {accountAgents,agentView,bind,briefReady,candidates,canAct,execute,inspect,repair,unbind} from './mcp.js'
+import {accountAgents,agentView,bind,briefReady,candidates,canAct,connectionOwner,execute,inspect,repair,unbind} from './mcp.js'
 import {attention,dependencies,releaseState,watchRelease,finishRelease,mailGroup} from './attention.js'
 import {calendarPreference,defaults,folderKey,fullPath,openProject,projectTree,savePreference,sidebar,sidebarPreference,sidebarWidth} from './projects.js'
 import {routeText} from './intents.js'
@@ -32,7 +32,7 @@ test('the calendar can expire without affecting mail or the other provider',()=>
  assert.ok(availableMail(s).some(m=>m.account==='work'))
  assert.ok(appointments(s).some(e=>e.account==='personal'))
  assert.ok(!appointments(s).some(e=>e.account==='work'))
- assert.equal(repair(s,'work','cal','planner'),true)
+ assert.equal(repair(s,'work','cal','planner','desk',connectionOwner(s,inspect(s,'work','cal'))),true)
  assert.ok(appointments(s).some(e=>e.account==='work'))
 })
 
@@ -176,7 +176,7 @@ test('an absent tool, an unassigned inbox and a changed assignment pause only af
  const s=seed('missing')
  const versions={mail:inspect(s,'work','mail').version,cal:inspect(s,'work','cal').version}
  assert.equal(briefReady(s,'work',versions),false)
- assert.equal(repair(s,'work','cal','planner'),true)
+ assert.equal(repair(s,'work','cal','planner','desk',connectionOwner(s,inspect(s,'work','cal'))),true)
  assert.equal(briefReady(s,'work',versions),true)
  s.routines.push({id:'brief-work',account:'work',active:true,versions})
  unbind(s,'work','mail')

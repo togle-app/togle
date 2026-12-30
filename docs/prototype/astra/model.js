@@ -5,7 +5,7 @@ import {sampleAgents,readFeed,conflict} from './mcp.js'
 import {changeMembership,membership,reachesHost} from './access.js'
 import {newPlan,serviceReady} from './plans.js'
 import {validTaskQuote,taskTextLimit} from './task-chat.js'
-export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both'],['rooms','Rooms','hash']]
+export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both'],['rooms','Teams','hash']]
 // Sessions keep their keyboard shortcut and deep links, but live in the device tree.
 export function primaryPages(narrow){
  return pages.filter(([id])=>id!=='agents'&&(!narrow||id!=='devices'))
@@ -83,10 +83,12 @@ const profileList=[
  ['vps','work','Codex','work-codex-remote'],
  ['vps','work','Antigravity','remote-antigravity'],
  ['vps','personal','Codex','personal-codex-remote']
-].map(([host,account,tool,id])=>({host,account,tool,id}))
+].map(([host,account,tool,id])=>({host,account,tool,id,
+ // These fixture launches completed a session-specific tool handshake.
+ mail:['work-codex','local-claude','personal-claude','personal-codex','work-claude','work-codex-remote','personal-codex-remote'].includes(id)?'connected':'unsupported'}))
 // A thread can carry another request without answering the original issue.
 // Older sample replies are strings. A separate follow-up carries its purpose.
-export const threadAnswered=(s,id)=>!!s.replies[id]?.some(r=>typeof r==='string'||r.purpose==='answer')
+export const threadAnswered=(s,id)=>!!s.replies[id]?.slice(s.replyStart?.[id]||0).some(r=>typeof r==='string'||r.purpose==='answer')
 export const sentWords=r=>typeof r==='string'?r:r.text
 export function profilesFor(host,account,s){
  const first=s?.prefs.shared.preferred[host+':'+account]
@@ -102,7 +104,23 @@ export function newSession(id,title,host,tool,account,project,taskId,profile,s){
  const agent=profilesFor(host,account,s).find(p=>p.tool===tool&&(!profile||p.id===profile))
  const machine=(s?.devices||hosts)[host]
  if(!machine?.shell||!agent&&(taskId||profile||tool!==machine.shell))return null
- return {id,title,host,tool,account,project,taskId,tabs:[newPane('root',tool,project,agent?.id)],split:false}
+ const x={id,title,host,tool,account,project,taskId,tabs:[newPane('root',tool,project,agent?.id)],split:false}
+ if(agent)openMailbox(x,agent.mail)
+ return x
+}
+// Only the host can complete setup for this process. Never trust a
+// product name, matching address, paired display name or nested CLI.
+export const mailboxAddress=x=>JSON.stringify([x.id,x.host,x.account,x.project,agentPane(x)?.id,agentPane(x)?.profile,agentPane(x)?.type])
+export function openMailbox(x,status='unsupported'){
+ const run=uid()
+ x.mail={run,address:mailboxAddress(x),status}
+ return run
+}
+export function connectMailbox(x,run,address){
+ if(!x.mail||x.closed||x.archived||run!==x.mail.run||address!==x.mail.address||
+  address!==mailboxAddress(x)||x.mail.status!=='connecting')return false
+ x.mail.status='connected'
+ return true
 }
 export function tabName(x,t){
  if(isAI(t.type))return t.type
@@ -126,8 +144,14 @@ export function canControlTask(s,device,t){
 }
 // A turn that started before an invitation still owns the original terminal.
 export function roomInFlight(s,id){
- return s.rooms?.some(room=>[room,...room.prior||[]].some(r=>r.pending?.stage==='running'&&
+ return s.rooms?.some(room=>[room,...room.prior||[]].some(r=>r.pending?.jobs?.some(j=>j.to===id&&j.state==='running')||r.pending?.stage==='running'&&
   r.posts.some(p=>p.id===r.pending.id&&p.to===id)))
+}
+// A check occupies exactly one agent. Its prompt may collect a later draft.
+export function checkTurn(s,id){
+ if(!id)return null
+ return Object.values(s.checkRuns||{}).find(r=>r.session===id&&['running','question'].includes(r.phase))||
+  s.sharedCheckTurns?.[id]||null
 }
 // A human turn resumes messages held by a manual interruption.
 export function humanTurn(s,id){
@@ -141,7 +165,7 @@ export function startTaskTurn(s,device,id,expectedGroup,text,job,quote){
     t.status==='working'||t.commandReview?.state==='pending'||id==='api'&&s.release.stopped||!canControlTask(s,device,t)||
     quote!=null&&!validTaskQuote(t,quote))return false
  if(s.talkLog?.some(q=>q.to===expectedGroup&&['running','check'].includes(q.state))||
-    roomInFlight(s,expectedGroup))return false
+    roomInFlight(s,expectedGroup)||checkTurn(s,expectedGroup))return false
  humanTurn(s,expectedGroup)
  const root=agentPane(taskGroup(s,t))
  const key=device+':task:'+id
@@ -164,7 +188,7 @@ export function linkTask(s,device,{taskId,groupId,createTask,createGroup,profile
  const savedGroup=s.sessions.find(x=>x.id===groupId)
  if((createTask&&savedTask)||(createGroup&&savedGroup))return false
  const t=savedTask||(createTask&&{...createTask}),x=savedGroup||structuredClone(createGroup)
- if(!compatible(t,x)||!taskId||!groupId||t.id!==taskId||x.id!==groupId||!controlGroup(s,device,x))return false
+ if(!compatible(t,x)||!taskId||!groupId||t.id!==taskId||x.id!==groupId||!controlGroup(s,device,x)||checkTurn(s,groupId))return false
  const agent=agentPane(x)
  const chosen=s.profiles.find(p=>p.host===x.host&&p.account===x.account&&p.id===(agent?.profile||profile)&&(!p.hidden||agent&&!createGroup))
  if(!chosen||agent&&(agent!==x.tabs[0]||agent.type!==chosen.tool||profile&&profile!==agent.profile))return false
@@ -183,7 +207,7 @@ export function linkTask(s,device,{taskId,groupId,createTask,createGroup,profile
 export function unlinkTask(s,device,groupId,taskId){
  const t=s.tasks.find(t=>t.id===taskId)
  const x=taskGroup(s,t)
- if(!x||x.id!==groupId||t.status==='working'||t.commandReview?.state==='pending'||t.id==='api'&&s.release.stopped||!controlGroup(s,device,x))return false
+ if(!x||x.id!==groupId||checkTurn(s,groupId)||t.status==='working'||t.commandReview?.state==='pending'||t.id==='api'&&s.release.stopped||!controlGroup(s,device,x))return false
  delete t.agent
  delete x.taskId
  if(t.id==='api')s.release.version++
@@ -210,7 +234,7 @@ function singleComputer(s){
  for(const source of [s.devices,s.live,s.assistants,s.grants])delete source.vps
  s.agents=s.agents.filter(a=>a.host==='pc')
  s.profiles=s.profiles.filter(p=>p.host==='pc')
- s.profiles.push({host:'pc',account:'work',tool:'Codex',id:'local-staging',label:'Staging'})
+ s.profiles.push({host:'pc',account:'work',tool:'Codex',id:'local-staging',label:'Staging',mail:'connected'})
  s.sessions=s.sessions.filter(x=>x.id!=='release')
  s.tasks=s.tasks.filter(t=>t.id!=='notes')
  s.tasks.find(t=>t.id==='api').host='pc'
@@ -256,8 +280,22 @@ export const relative=d=>d===0?'Today':d===1?'Tomorrow':niceDate(d)
 export const time=t=>((Math.floor(t/60)+11)%12+1)+':'+String(t%60).padStart(2,'0')+(t<720?' AM':' PM')
 export const range=(t,d)=>time(t).replace(t<720&&t+d>=720?'':' '+(t<720?'AM':'PM'),'')+' – '+time(t+d)
 export const uid=()=>Math.random().toString(36).slice(2,11)
-export const states={todo:'To do',working:'Working',waiting:'Needs input',ready:'Ready for review',done:'Done',idle:'Idle',paused:'Paused',offline:'Offline'}
-export const isAI=name=>['Claude Code','Codex','Antigravity','Custom CLI'].includes(name)
+// A browser timer can fire before the model's wall-clock deadline. React
+// won't re-arm an effect for an unchanged deadline, so keep the timer here.
+export function scheduleSample(due,advance,clock=globalThis){
+ if(!Number.isFinite(due))return
+ let timer
+ const arm=()=>{timer=clock.setTimeout(tick,Math.min(2147483647,Math.max(5,due-clock.Date.now())))}
+ function tick(){
+  if(clock.Date.now()<due)arm()
+  else advance()
+ }
+ arm()
+ return ()=>clock.clearTimeout(timer)
+}
+export const states={todo:'To do',working:'Working',waiting:'Needs input',ready:'Ready for review',done:'Done',idle:'Idle',paused:'Paused',stopped:'Stopped',offline:'Offline'}
+export const agentTools=['Claude Code','Codex','Antigravity','Grok Build','Hermes','OpenCode','Custom CLI']
+export const isAI=name=>agentTools.includes(name)
 export const visible=(s,device,h)=>h==='phone'?device==='phone':!!s.devices[h]?.shell&&reachesHost(s,device,h)&&(device==='desk'||!!s.grants[h]?.tasks)
 export function setPhoneGrant(s,device,host,key,value){
  const grants=s.grants[host]

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {appointments,scheduleDefaults,seed,setPhoneGrant} from './model.js'
-import {agentView,bind,briefStatus,calendarVersion,connectionIssues,execute,inspect,postThread,prepareBrief,repair,serviceAllowed,shareBrief,threadRef,unbind,validThread,writeReview} from './mcp.js'
+import {agentView,bind,briefStatus,calendarVersion,connectionIssues,connectionOwner,execute,inspect,postThread,prepareBrief,repair,serviceAllowed,shareBrief,threadRef,unbind,validThread,writeReview} from './mcp.js'
 import {clearConversation,clearTransient,conversation,conversationKey,conversationReview,geniAccess,historyShared,phoneAssistants,postToGeni,selectAssistant} from './host-geni.js'
 import {elapsed,finishMeeting,meetingClock,meetingStartProblem,pauseMeeting,setMeetingAI,settleMeeting,startMeeting} from './live.js'
 import {changeMembership,signIn} from './access.js'
@@ -162,7 +162,7 @@ test('phones may review shared tools, never change their credentials or assignme
  assert.equal(repair(phone(s),'work','cal','planner'),false)
  assert.deepEqual(s.bindings,previous)
  assert.equal(inspect(s,'work','cal').issue,'expired')
- assert.ok(repair(s,'work','cal','planner'))
+ assert.ok(repair(s,'work','cal','planner','desk',connectionOwner(s,inspect(s,'work','cal'))))
  assert.ok(phone(s).access.work.cal)
 })
 

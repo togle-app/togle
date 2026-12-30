@@ -118,7 +118,7 @@ test('a passing repository cannot cover a stale one or approve a new revision',(
 })
 
 import {setPhoneGrant} from './model.js'
-import {previewNotice,settleTalk} from './terminal-talk.js'
+import {previewNotice,settleTalk,recordTalk,sampleAgentCheck} from './terminal-talk.js'
 import {resultTrial} from './result-copy.js'
 
 test('only an authorized phone can retrieve the newer copy and deletion prevents a later read',()=>{
@@ -144,25 +144,67 @@ test('only an authorized phone can retrieve the newer copy and deletion prevents
   }
  }
 })
-test('a wake preview has no receipt, never enters the terminal and respects pending input',()=>{
+test('an idle session needs a verified connection, and one signal covers a burst without marking it read',()=>{
  for(const block of [
   s=>s.drafts['desk:store:root']='draft',
   s=>s.drafts['phone:store:root']='draft',
   s=>store(s).promptState='password',
+  s=>store(s).promptState='approval',
+  s=>store(s).promptState='unknown',
+  s=>s.talkHold={store:'interrupted'},
   s=>s.tasks.find(t=>t.id==='export').commandReview={state:'pending'}
  ]){
   const s=sample('terminalIncoming')
+  store(s).quietBridge=true
   block(s)
   assert.equal(previewNotice(s,'store'),false)
  }
  const s=sample('terminalIncoming'),before=structuredClone(agentPane(store(s)))
+ assert.equal(previewNotice(s,'store'),false)
+ store(s).quietBridge=true
  store(s).yolo={enabled:true}
  assert.equal(previewNotice(s,'store'),true)
  assert.equal(store(s).yolo.enabled,true)
  settleTalk(s)
  assert.equal(previewNotice(s,'store'),false)
  assert.ok(s.talkLog.every(q=>q.notified&&q.state==='queued'&&!q.checked))
+ assert.ok(recordTalk(s,{from:'reviewer',to:'store',request:'One more question',id:'third'}))
+ assert.equal(previewNotice(s,'store'),false)
+ assert.ok(s.talkLog.every(q=>q.state==='queued'&&!q.checked))
  assert.deepEqual(agentPane(store(s)),before)
+})
+test('the connected sample answers twice without opening Agent messages or changing a terminal',()=>{
+ const s=sample('terminalQuiet'),x=store(s),before=structuredClone(agentPane(x))
+ assert.ok(s.talkLog.every(q=>q.notified&&q.state==='queued'))
+ x.quietBridge=false
+ settleTalk(s,x.clearAfter+1000)
+ assert.ok(s.talkLog.every(q=>q.state==='queued'&&!q.checked))
+ assert.equal(s.channelReads?.length||0,0)
+ x.quietBridge=true
+ // A simulated decision can appear after a signal but before pickup.
+ x.promptState='approval'
+ settleTalk(s,x.clearAfter+2000)
+ assert.ok(s.talkLog.every(q=>q.state==='queued'))
+ assert.equal(s.channelReads?.length||0,0)
+ x.promptState='empty'
+ for(let i=0;i<5;i++)settleTalk(s,x.clearAfter+3000+i*1000)
+ assert.deepEqual(s.channelReads.map(q=>q.id),['csv-review','csv-test'])
+ assert.ok(s.talkLog.every(q=>q.state==='done'))
+ assert.deepEqual(agentPane(store(s)),before)
+})
+test('a mailbox-only client leaves the next prompt alone and does not read through a pending decision',()=>{
+ const s=sample('terminalIncoming'),x=store(s),before=structuredClone(agentPane(x))
+ for(const state of ['approval','password','sign-in']){
+  x.promptState=state
+  assert.equal(sampleAgentCheck(s,x.id),false)
+ }
+ x.promptState='empty'
+ settleTalk(s,Date.now()+3600000)
+ assert.ok(s.talkLog.every(q=>q.state==='queued'))
+ assert.equal(sampleAgentCheck(s,x.id),true)
+ settleTalk(s)
+ assert.deepEqual(s.channelReads.map(q=>q.id),['csv-review'])
+ assert.deepEqual(agentPane(x),before)
 })
 test('the two-repository comparison needs neither company mail nor a paid plan',()=>{
  const example=cases.find(c=>c.id==='roadmap-builds')

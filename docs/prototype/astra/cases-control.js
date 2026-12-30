@@ -38,7 +38,7 @@ export const controlCases=[{
  ['limits','Check what an outside assistant can do',{...lab,type:'guard',dialog:{name:'appLab',initial:'tasks.create'}},
   'A local script is allowed to request Work actions. Access to a conversation does not authorize a change in the app.',
   'Simulate a request. Cancel it. Open Status and Events.|Choose Local script and try Status for the same ID. Start a new request. Stop access before approval.|Restore access and select a different example. Inspect the sample request and the owner’s review.',
-  'Stopped requests do not resume. The script cannot read another caller’s receipt. Opening a view grants no data access. A task starts no job. Room membership requires an explicit selection. A Today summary shares scoped counts only.',
+  'Stopped requests do not resume. The script cannot read another caller’s receipt. Opening a view grants no data access. A task starts no job. Team membership requires an explicit selection. A Today summary shares scoped counts only.',
   'Use the latest review within 15 minutes. Stale requests require a new review. Access for remote devices remains separate. An owner sign-in or approval needs a trusted step outside any controlling automation.'],
  ['contract','How UI, Geni and local tools share actions',{type:'reference'},
   'The existing local host separates reading, proposing a change and opening a view. The API and multi-profile setup shown here are proposals.',

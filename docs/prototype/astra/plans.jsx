@@ -9,7 +9,7 @@ const offers={
  remote:['Reach your agents remotely','Pro connects your devices through Togle. Each computer must be online and you choose what to share. Local work stays free.','Continue locally'],
  history:['Back up scheduled reports','Pro can sync scheduled reports across computers when you opt in. Your local records stay on this computer on either plan.','Keep history local']
 }
-const free=['Local sessions, chat and terminal','Rooms, local checks and schedules','Inbox, calendar and meeting prep','Transcripts, recaps and local history']
+const free=['Local sessions, chat and terminal','Teams, local checks and schedules','Inbox, calendar and meeting prep','Transcripts, recaps and local history']
 const extras=['Remote access to online devices','Private live meeting answers','Studio microphone cleanup','Optional scheduled report sync']
 
 function PlanCard({pro,active}){

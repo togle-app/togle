@@ -1,7 +1,7 @@
 import {SourceNotice} from './source-recovery.jsx'
 import React,{useState} from 'react'
 import {accounts} from './model'
-import {accountAgents,bind,candidates,iconFor,inspect,kindsFor,repair,roles,unbind} from './mcp'
+import {accountAgents,bind,candidates,connectionOwner,iconFor,inspect,kindsFor,repair,roles,unbind} from './mcp'
 import {useDesk,ToolMark,Btn,I,Modal} from './ui'
 
 export const agentLabel=(s,r)=>r?.name?r.name+' · '+s.devices[r.host].name:'Choose an agent'
@@ -68,18 +68,26 @@ export function FixAgent({route:r}){
 export function RepairAgent({account,kind,id}){
  const {s,change,notify,close,device}=useDesk()
  const r=inspect(s,account,kind,id)
- const [opened,setOpened]=useState(false)
+ const [opened,setOpened]=useState(null),[other,chooseOther]=useState(false),[error,fail]=useState('')
+ const expected=connectionOwner(s,r)
  if(device==='phone')return <SharedToolsDialog {...{account,kind}}/>
  function verify(){
-  change(d=>{repair(d,account,kind,id)})
+  const callback=other?{...opened,providerId:'other-account'}:opened
+  if(!change(d=>repair(d,account,kind,id,device,callback))){
+   fail(other?'Sign in with '+opened.address+'. No data was read.':'This connection changed or the check failed. Reopen setup to try again.')
+   return
+  }
   close();notify('Agent tools checked')
  }
  return <Modal title={r.tool?.name+' MCP'} close={close} footer={<><Btn onClick={close}>Cancel</Btn>
- {!opened?<Btn kind="primary" disabled={!s.live[r.host]} onClick={()=>setOpened(true)}>Open {r.name} setup</Btn>:<Btn kind="primary" disabled={!s.live[r.host]} onClick={verify}>Recheck agent tools</Btn>}</>}>
+ {!opened?<Btn kind="primary" disabled={!expected} onClick={()=>setOpened(expected)}>Open {r.name} setup</Btn>:<Btn kind="primary" disabled={!s.live[r.host]} onClick={verify}>Recheck agent tools</Btn>}</>}>
  <div className="rows">
  <div className="via-line"><ToolMark name={r.name} s={22}/><div><b>{agentLabel(s,r)}</b><small>{accounts[account].name} · {accounts[account].address}</small></div></div>
- {opened?<><h3>Agent setup preview</h3><p>In {r.name} on {s.devices[r.host].name}, enable {r.tool?.name} MCP for this profile and verify the address above. Return here to check its tools.</p>
- <div className="note"><I n="shield"/>This simulation assumes setup succeeded when you recheck. No credentials are requested.</div></>:<>
+ {opened?<><h3>Agent setup preview</h3><p>Use {opened.address} in {r.name} on {s.devices[r.host].name}. Togle checks the account before reading {r.tool?.name}.</p>
+ <details className="rmp-info"><summary>Preview a different account</summary>
+ <label><input type="checkbox" checked={other} onChange={e=>{chooseOther(e.target.checked);fail('')}}/> Sign in with a different account</label></details>
+ {error&&<p role="alert" className="warning">{error}</p>}
+ <div className="note"><I n="shield"/>Simulated sign-in. No credentials are requested.</div></>:<>
  <h3>{problem(s,r)}</h3><p>Geni will keep your request here. The connection belongs to {r.name} on {s.devices[r.host].name}.</p><p className="note"><I n="shield"/>Your other agents and sessions keep running.</p></>}
  </div></Modal>
 }

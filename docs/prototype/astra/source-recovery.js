@@ -1,6 +1,6 @@
 // One account agent owns the work. Opening and closing its terminal only
 // changes the view. Never infer ownership from a profile or session title.
-import {accountRecipients,inspect,roles,sources,connectionIssues} from './mcp.js'
+import {accountRecipients,inspect,roles,sources,connectionIssues,connectionOwner,identityMatches} from './mcp.js'
 import {sourceStatus,reviewSourceCheck,applySourceCheck} from './check-status.js'
 
 export function failedSources(s,kinds,scope){
@@ -36,7 +36,7 @@ export function accountTerminal(s,device,account,kind){
  if(!agent||agent.inputs.some(i=>i.issue==='identity'))return null
  const issue=r.issue||(row.latest?.failed?'check':null)
  return {account,kind,host:b.host,profile:b.profile,project:b.project,id:b.id,source:b.source,
-  binding:b.version,cli:r.name,tool:r.tool.name,issue,appOnly:r.tool.appOnly===true,
+  binding:b.version,cli:r.name,tool:r.tool.name,issue,appOnly:r.tool.appOnly===true,route:connectionOwner(s,r)?.route,
   key:agent.key,chatKey:agent.chatKey,page,link:r.tool.link||null,links:JSON.stringify((r.tool.links||[]).map(l=>[l.id,l.source,l.address]))}
 }
 export function recoveryTarget(s,device,account,kind){
@@ -100,16 +100,28 @@ export function currentRecovery(s,device,target){
 export const changedConnection='This connection changed. Check the current account and computer before trying again.'
 // Remember a simulated setup across Back and Retry. The owner must still
 // check the same source successfully before its contents are visible.
-export function previewSetup(s,device,target){
+export function previewSetup(s,device,target,callback){
  if(target?.appOnly||!currentRecovery(s,device,target)||target.host!=='pc'||!setupIssue(target.issue))return false
+ if(!identityMatches(s,inspect(s,target.account,target.kind),callback))return false
  const key=target.account+':'+target.kind
- s.pendingSourceSetup={...s.pendingSourceSetup,[key]:target}
+ s.pendingSourceSetup={...s.pendingSourceSetup,[key]:{...target,callback:{providerId:callback.providerId,route:callback.route}}}
  return true
+}
+export function sourceOwner(s,device,t){
+ if(!t||!sameTerminal(s,device,t))return null
+ const owner=connectionOwner(s,inspect(s,t.account,t.kind))
+ return owner?.route===t.route?owner:null
+}
+export function signInSource(s,device,target,callback){
+ const owner=sourceOwner(s,device,target)
+ if(!owner||!currentRecovery(s,device,target)||!setupIssue(target.issue))return {error:changedConnection}
+ if(!previewSetup(s,device,target,callback))return {error:'Sign in with '+owner.address+'. No '+(target.kind==='cal'?'events':'messages')+' were read.'}
+ return retrySource(s,device,target)
 }
 export function setupPending(s,device,target){
  const pending=s.pendingSourceSetup?.[target.account+':'+target.kind]
  if(!currentRecovery(s,device,target)||!currentRecovery(s,device,pending))return false
- if(!target.appOnly)return true
+ if(!target.appOnly)return identityMatches(s,inspect(s,target.account,target.kind),pending.callback)
  const links=inspect(s,target.account,target.kind).tool.links||[]
  return !!pending.choice&&links.filter(l=>l.id===pending.choice&&l.source===target.source).length===1
 }

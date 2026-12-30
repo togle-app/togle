@@ -32,7 +32,7 @@ export function caseRoute(hash){
  return {id:rest.join('/'),run:route==='try'}
 }
 export function findCases(query='',area='',type='',status='',notes={}){
- const parts=query.toLowerCase().trim().split(/\s+/)
+ const parts=query.toLowerCase().trim().replace(/\broom-(?=\d)/g,'team-').split(/\s+/)
  return cases.filter(c=>{
   if(area&&area!==c.area||type&&type!==c.type&&!(type==='play'&&c.playable))return false
   if(status&&status!==(notes[c.id]?.status||'pending'))return false

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {seed} from './model.js'
-import {agentView,inspect} from './mcp.js'
+import {agentView,connectionOwner,inspect,inboxItems,repair} from './mcp.js'
+import {saveThreadReminder,threadReminder} from './follow-up.js'
 import {fixtures} from './case-seeds.js'
 import {sourceStatus} from './check-status.js'
 import {replaceMailbox,replacementChoices,accountTerminal,inspectTerminal,chooseMailbox,linkedMailbox,mailboxChoices,terminalEvents,currentRecovery,failedSources,recoveryTarget,retrySource,previewSetup,setupPending} from './source-recovery.js'
@@ -20,7 +21,7 @@ test('opening an access failure does not run a check, start another session or c
  assert.equal(currentRecovery(s,'desk',t),true)
  assert.match(retrySource(s,'desk',t).error,/unavailable/)
  assert.deepEqual(s,before)
- assert.ok(previewSetup(s,'desk',t))
+ assert.ok(previewSetup(s,'desk',t,sourceOwner(s,'desk',t)))
  assert.ok(retrySource(s,'desk',t).ok)
  assert.equal(inspect(s,'personal','mail').ready,true)
  assert.equal(sourceStatus(s,'desk','personal','mail').schedule,'off')
@@ -61,13 +62,72 @@ test('phone feed access does not grant a setup terminal, and remote work stays o
  assert.equal(other.host,'vps')
  assert.match(retrySource(remote,'desk',other).error,/owns this connection/)
 })
+import {signInSource,sourceOwner} from './source-recovery.js'
+test('calendar sign-in rechecks only the matching identity and returns to the same agenda',()=>{
+ const {s,t}=fixture('calendarAccess','cal')
+ const previous=structuredClone(s.sourceChecks)
+ const owner=sourceOwner(s,'desk',t)
+ assert.match(signInSource(s,'desk',t,{...owner,providerId:'other-google-account'}).error,/No events were read/)
+ assert.deepEqual(s.sourceChecks,previous)
+ assert.ok(!setupPending(s,'desk',t))
+ assert.ok(!signInSource(s,'phone',t,owner).ok)
+ assert.ok(signInSource(s,'desk',t,owner).ok)
+ assert.equal(inspect(s,'personal','cal').ready,true)
+ assert.ok(!signInSource(s,'desk',t,owner).ok)
+ assert.equal(sourceOwner(agentView(s,'phone'),'phone',t),null)
+})
+test('an expired Inbox rejects a missing, different or stale callback before any read',()=>{
+ const {s,t}=fixture('emailAccess')
+ const owner=sourceOwner(s,'desk',t)
+ assert.equal(owner.address,'alex.m@example.net')
+ for(const callback of [null,{...owner,providerId:'another-id'},{...owner,route:'another-session'}]){
+  assert.match(signInSource(s,'desk',t,callback).error,/No messages were read/)
+  assert.equal(setupPending(s,'desk',t),false)
+  assert.ok(retrySource(s,'desk',t).error)
+  assert.equal(inboxItems(s).length,0)
+ }
+ assert.equal(previewSetup(s,'desk',t),false)
+ const other=structuredClone(s)
+ other.profiles.find(p=>p.id===t.profile).generation=99
+ assert.ok(signInSource(other,'desk',t,owner).error)
+ assert.ok(signInSource(s,'desk',t,owner).ok)
+ assert.ok(inboxItems(s).some(m=>m.id==='dinner'))
+ assert.equal(s.sourceChecks['personal:mail'].schedule,'off')
+})
+test('remote setup shares the account and profile checks used by local recovery',()=>{
+ const s=seed('expired'),r=inspect(s,'work','cal'),owner=connectionOwner(s,r)
+ const verify=callback=>repair(s,'work','cal','planner','desk',callback)
+ assert.equal(verify(),false)
+ assert.equal(verify({...owner,providerId:'other-user'}),false)
+ assert.equal(verify({...owner,route:'other-computer'}),false)
+ s.profiles.find(p=>p.id===r.profile).generation=49
+ assert.equal(verify(owner),false)
+ assert.equal(inspect(s,'work','cal').issue,'expired')
+ const fresh=connectionOwner(s,inspect(s,'work','cal'))
+ assert.ok(verify(fresh))
+ assert.equal(verify(fresh),false)
+})
+test('a reminder follows the verified original Gmail mailbox to another CLI only',()=>{
+ for(const id of ['primary','secondary']){
+  const s=seed(),m=inboxItems(s).find(m=>m.id==='dinner')
+  saveThreadReminder(s,m,800,null)
+  const key=threadReminder(s,m).key
+  fixtures.codexMail(s)
+  const t=recoveryTarget(s,'desk','personal','mail')
+  assert.ok(chooseMailbox(s,'desk',t,id).ok)
+  assert.ok(retrySource(s,'desk',t).ok)
+  if(id==='primary')assert.equal(threadReminder(s,inboxItems(s).find(row=>row.id===m.id)).key,key)
+  else assert.equal(threadReminder(s,m),undefined)
+  assert.deepEqual(Object.keys(s.followUps),[key])
+ }
+})
 test('a failed read after setup keeps recovery open and preserves the last good report',()=>{
  const {s,t}=fixture('calendarAccess','cal')
  const key='personal:cal'
  const report={count:3,at:530}
  s.sourceChecks={[key]:{binding:t.binding,version:3,schedule:'off',report}}
  s.failedSourceCheck=key
- assert.ok(previewSetup(s,'desk',t))
+ assert.ok(previewSetup(s,'desk',t,sourceOwner(s,'desk',t)))
  assert.ok(retrySource(s,'desk',t).error)
  assert.deepEqual(s.sourceChecks[key].report,report)
  assert.equal(s.sourceChecks[key].last.failed,true)

@@ -52,7 +52,7 @@ test('unshared sessions cannot introduce folders or suggested name collisions in
  assert.ok(!sessionProjects(s,'phone').folders.some(p=>p.host==='vps'))
 })
 
-test('launching an agent or terminal creates one session and no rooms',()=>{
+test('launching an agent or terminal creates one session and no teams',()=>{
  const s=seed('local')
  const {folders}=sessionProjects(s,'desk')
  const target=folders.find(p=>p.host==='pc'&&p.account==='work')

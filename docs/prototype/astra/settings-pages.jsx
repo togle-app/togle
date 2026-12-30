@@ -223,10 +223,12 @@ export function Keys(){
 export function Updates(){
  const {local,save}=usePreferences()
  const {device}=useDesk()
- return <div className="settings-rows"><Group name="Software updates">
- <Row title={device==='phone'?'Togle for Android':'Togle Native Dev'} note="Astra · Preview build"><I n="checkCircle"/></Row>
- <Pref title="Install updates" options={device==='phone'?['Ask me','Automatically']:['On quit','When idle','Ask me']} id="updates"/>
- <Row title="Update check" note={local.checked?'Sample check complete.':'No checks yet.'}><Btn kind="soft" onClick={()=>save('checked',true)}>{local.checked?'Check again':'Check now'}</Btn></Row>
- {device==='desk'&&local.checked&&<UpdateState/>}
- </Group><small>Checking here simulates a result. Your installed app stays open.</small></div>
+ const phone=device==='phone'
+ return <div className="settings-rows"><Group name={phone?'Togle for Android':'Togle Dev for Windows'}>
+ {phone&&<Pref title="Install updates" options={['Ask me','Automatically']} id="updates"/>}
+ {local.checked?(phone?<Row title="Up to date" note="Sample check complete."><I n="checkCircle"/></Row>:<UpdateState/>):
+  <Row title="Software updates" note={phone?'No checks yet.':'Desktop 1.4 · Session host 1.4'}>
+   <Btn kind="soft" onClick={()=>save('checked',true)}>Check now</Btn>
+  </Row>}
+ </Group><small>Preview only. Your installed app and running terminals stay open.</small></div>
 }

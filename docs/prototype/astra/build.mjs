@@ -13,6 +13,9 @@ const read = name => readFileSync(join(root, name), 'utf8')
 const uri = (filename,mime='image/png')=>'data:'+mime+';base64,'+readFileSync(join(root,filename)).toString('base64')
 const icon=uri('build/icon.svg','image/svg+xml')
 const assets={icon,agy:uri('native/terminal/src/ui/agent_marks/antigravity-acp.png')}
+assets.grok=uri('native/terminal/src/ui/agent_marks/grok-build.png')
+assets.opencode=uri('native/terminal/src/ui/agent_marks/opencode.png')
+assets.hermes=uri('native/assets/icons/hermes.png')
 for(const id of ['geniBase','geniInner','geniOrbit','geniOuter','geniSpark','codex','claude']) assets[id]=uri('native/assets/icons/'+id+'.png')
 const output=await build({
  root:here,configFile:false,plugins:[react()],logLevel:'error',define:{__art:JSON.stringify(assets),'process.env.NODE_ENV':JSON.stringify('production')},

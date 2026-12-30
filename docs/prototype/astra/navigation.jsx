@@ -2,18 +2,19 @@ import React,{useState} from 'react'
 import {appointments,pages,primaryPages} from './model'
 import {Explorer} from './explorer'
 import {attention,mailGroup} from './attention'
+import {deliveryAlerts} from './terminal-talk.js'
 import {pendingRequests} from './app-requests.js'
 import {art,Btn,Seg,Choice,Avatar,I,Orb,Dot,keyName,useDesk} from './ui'
 
 export const scenarios=[['local','One computer'],['daily','Paired devices'],['failed','Failed release check'],['setup','First launch'],['expired','Access expired'],['missing','Missing MCP tool'],['offline','Remote computer offline']]
 export const steps=[
  ['setup','First launch','Manual setup','Set up agents in one request.','Ask “Open Claude and ChatGPT for Work”.'],
- ['today','Today','Separate updates','Let Geni follow a goal.','Watch the Friday checks or plan a goal.'],
+ ['today','Today','Separate updates','Let Geni follow a goal.','Watch the Friday checks or ask Geni to create a team.'],
  ['tasks','Tasks','One mixed list','Keep tasks, suggestions and schedules separate.','Accept a suggestion or turn a scheduled report into a task.'],
  ['inbox','Inbox','Copying test results','Draft a reply using live agent progress.','Open Maya’s Friday question and wait for the last check.'],
  ['meetings','Calendar','Comparing calendars','Find a free slot across accounts.','Find a time with Maya and Leo.'],
  ['agents','Terminal','Lost sessions','Keep your agents in view.','Type % to find agents, folders and profiles.'],
- ['rooms','Rooms','Relaying messages by hand','Give agents a place to work together.','Create a room, invite an agent and mention it with @.'],
+ ['rooms','Teams','Relaying messages by hand','Give agents a place to work together.','Describe a team, review its roles and give the lead one goal.'],
  ['devices','Devices','Unclear dependencies','Start on one computer.','Rename a device or add another.'],
  ['phone','Phone','Duplicate requests','One answer updates both screens.','Answer on the phone and watch the desktop.']
 ]
@@ -76,7 +77,7 @@ export function WindowBar({full,setFull,hide}){
 }
 export function Navigation(){
  const {device,s,v,go,show,narrow,panel,small}=useDesk()
- const total=attention(s,device).length+pendingRequests(s).length
+ const total=attention(s,device).length+pendingRequests(s).length+deliveryAlerts(s,device).length
  const next=appointments(s).find(e=>!e.day&&e.at>=(s.previewTime||555))
  const mail=s.inbox.filter(m=>mailGroup(s,m,device)==='Your turn').length
  const nav=primaryPages(narrow).map(([id,name,icon])=><button key={id} title={name+' · Alt+'+(pages.findIndex(p=>p[0]===id)+1)} className={'navitem '+(id===v.page?'chosen':'')} aria-label={name} aria-current={id===v.page?'page':undefined} onClick={()=>go(id)}>

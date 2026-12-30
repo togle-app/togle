@@ -1,12 +1,12 @@
 import React,{useLayoutEffect,useState} from 'react'
 import {Btn,I,Orb,ToolMark} from './ui'
 const trials=[
- ['hash','Share a conversation','Rooms','In #release, open Members to see who is involved. Use @Storefront to ask one agent about the CSV dates. Read the answer in the room.','rooms','desk'],
+ ['hash','Share a conversation','Teams','In #release, open Members to see who is involved. Use @Storefront to ask one agent about the CSV dates. Read the answer in the team.','rooms','desk'],
  ['history','Find a conversation','Ask Geni → History','Choose Inbox or Calendar and pin a conversation. Select All to find it at the top. Live keeps questions with the finished call on desktop.','history','desk'],
  ['mail','Keep each reply in its own chat','Inbox','Start a reply with Geni. Pin the conversation, switch to another email and ask Geni a question about it. Choose History in the Geni panel to find both conversations.','inbox','desk'],
  ['mic','Keep live questions private','Live meeting','Connect the sample account, start support and ask a question. Finish the call and compare Private session with the shared calendar recap.','live-setup','desk'],
- ['branch','Repair a failed release','Failed release check','Choose Plan a fix. Review who will implement and who will check the change. Start the plan, pause it from the phone, then resume and inspect the result on Remote PC.','failed','both'],
- ['geniSpark','Give two agents a goal','Today','Choose Plan a goal. Ask for a checkout layout fix. Use Customize plan to swap the two agents or start with the suggested plan. Open each task from View plan before marking the result done.','today','desk'],
+ ['branch','Repair a failed release','Failed release check','Choose Plan a fix. Review who will implement and who will check the change. Choose Create and start, pause it from the phone, then resume and inspect the result on Remote PC.','failed','both'],
+ ['geniSpark','Give two agents a goal','Today','Ask Geni to fix and review the checkout layout. Open either agent to set its model and effort. Choose Create and start. Open each task from View plan.','today','desk'],
  ['mail','Catch an older draft','Inbox','Choose Use draft, add a personal note, then choose When checks pass and Watch checks. Open Review reply. After the result changes, compare the new wording with your original.','inbox','desk'],
  ['plug','Start with a working shell','First launch','Type pwd. Choose Connect Inbox and Calendar, switch off Calendar and choose Connect selected tools. Open Maya’s launch review email to add a calendar agent when you need it.','setup','desk'],
  ['sun','Answer once, on either screen','Today','Respond to the welcome screen question on the phone. Watch both counts change and open the task on the desktop.','phone','both'],
@@ -53,7 +53,7 @@ export function Guide({close,jump,openCases}){
  <p>Tell Geni the outcome you want. Check the proposed scope and change the agents only if you need to. Today keeps the next decision near the evidence, whether it came from a terminal, a meeting or a message.</p>
  <div className="row wrap"><Btn kind="primary" icon="play" onClick={()=>openCases('roadmap-promise',true)}>Try the customer update</Btn><Btn kind="text" icon="arrowRight" onClick={()=>visit('roadmap')}>See the roadmap</Btn></div>
  {[
- ['Invite agents to a room','Give each agent a role in this conversation. Post a note, ask one agent or follow an exchange between members.','Explore Rooms','rooms'],
+ ['Invite agents to a team','Give each agent a role in this conversation. Post a note, ask one agent or follow an exchange between members.','Explore Teams','rooms'],
  ['Follow a goal across agents','A failed export check needs a change, an independent review and another staging run. Inspect each step before approving the reply to Maya.','Try the failed check','failed'],
  ['Start with the terminal','A list of setup fields delays the first command. Show a working shell and a plan you can edit or skip.','Try first launch','setup'],
  ['Answer once','The same question can surface in a task, a terminal and on your phone. Give it one place in Today.','Compare both screens','phone'],
@@ -64,9 +64,37 @@ export function Guide({close,jump,openCases}){
  <div id="design-roadmap" className="research">
   <h2>Product roadmap</h2>
   <p>See what needs you across your agents, tasks, messages and meetings. Start with one laptop and your usual tools. Add other computers or accounts when they help.</p>
-  <p>Geni keeps track in the background. Today brings you decisions. Open the original session or a shared room whenever you want to step in. These are proposals and sample results.</p>
+  <p>Geni keeps track in the background. Open the original session or a shared team when you need to step in. These examples use sample data.</p>
   <section>
-   <h3>First · Bring back one decision</h3>
+   <h3>First · Get messages through reliably</h3>
+   <p>An idle agent can pick up messages without touching your draft. Stop holds the remaining messages until you continue or submit your next prompt. A restart must preserve every accepted message and prevent duplicate work.</p>
+   <div className="row wrap">
+    <Btn kind="primary" icon="play" onClick={()=>openCases('terminal-human-resume',true)}>Send your next prompt</Btn>
+    <Btn kind="text" onClick={()=>openCases('terminal-paused',true)}>Resume after Stop</Btn>
+    <Btn kind="text" onClick={()=>openCases('terminal-stalled',true)}>Recover waiting messages</Btn>
+    <Btn kind="text" onClick={()=>openCases('terminal-reopen',true)}>Reopen a session</Btn>
+    <Btn kind="text" onClick={()=>openCases('terminal-recover',true)}>Recover a stopped task</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>Next · Keep one promise on one laptop</h3>
+   <p>Make a commitment in a reply. Check the request in the original project. Return to the right conversation with the result and review your answer. A later question brings it back to Today.</p>
+   <div className="row wrap">
+    <Btn kind="primary" icon="play" onClick={()=>openCases('roadmap-thread',true)}>Keep a promise to Leo</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-demo',true)}>Check Sofia’s demo</Btn>
+    <Btn kind="text" onClick={()=>openCases('roadmap-progress',true)}>Recover a check</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>Then · See all accounts in Today</h3>
+   <p>See what changed at work and at home. Each request appears once, even when a task and a session are linked to it.</p>
+   <div className="row wrap">
+    <Btn kind="soft" onClick={()=>openCases('roadmap-overview',true)}>Compare accounts</Btn>
+    <Btn kind="text" onClick={()=>openCases('tools-calendar-terminal',true)}>Repair a connection</Btn>
+   </div>
+  </section>
+  <section>
+   <h3>Bring back one decision</h3>
    <p>Maya needs an answer before her call. Geni follows the work and brings the decision back to Today. You can open the original terminals at any point.</p>
    <ol className="roadmap-steps" aria-label="Customer update example">
     <li><span><I n="mail"/>Inbox</span><b>Update Maya</b><small>Before her 3 PM call</small></li>
@@ -92,7 +120,6 @@ export function Guide({close,jump,openCases}){
     <Btn kind="soft" onClick={()=>openCases('control-setup',true)}>Open several profiles</Btn>
     <Btn kind="text" onClick={()=>openCases('control-api',true)}>Try the app API</Btn>
     <Btn kind="text" onClick={()=>openCases('control-draft',true)}>Prepare a draft</Btn>
-    <Btn kind="text" onClick={()=>openCases('terminal-stalled',true)}>Recover waiting messages</Btn>
    </div>
   </section>
   <section>
@@ -156,22 +183,22 @@ export function Guide({close,jump,openCases}){
  <Btn kind="outline" icon="message" onClick={()=>openCases('terminal-race',true)}>Simultaneous messages</Btn>
  <Btn kind="outline" icon="retry" onClick={()=>openCases('terminal-recovery',true)}>Recover a reply</Btn>
  <Btn kind="outline" icon="info" onClick={()=>openCases('terminal-unconfirmed',true)}>Check a missing receipt</Btn>
- <Btn kind="outline" icon="branch" onClick={()=>openCases('room-shared',true)}>Explore Rooms</Btn>
+ <Btn kind="outline" icon="branch" onClick={()=>openCases('room-describe',true)}>Explore Teams</Btn>
  <Btn kind="outline" icon="play" onClick={()=>openCases('room-handoff',true)}>Try a handoff</Btn></div>
  <h2>What belongs where</h2>
- <p>Rooms keep the conversation between you and your agents in one place. Each agent runs on its own computer. Ask Geni helps with tasks, messages and calendars through your connected accounts.</p>
+ <p>Teams keep the conversation between you and your agents in one place. Each agent runs on its own computer. Ask Geni helps with tasks, messages and calendars through your connected accounts.</p>
  {[
  ['Today · What needs me','Ask Geni a question or give agents a goal. While Geni watches a release, the request moves below urgent questions and leaves the count on both devices. It returns when the reply needs approval or the check needs help.'],
  ['Geni · When to interrupt','Geni shows questions, problems and approvals in Decisions. Check Activity for routine reports and optional preparation. If several conversations or meetings match, Geni asks you to choose.'],
  ['Terminal · Direct messages','Ask one agent to work with another by name. Use % to choose the exact agent, project or profile. Agents across your workspace can act on requests with their usual tools. Only the request and answer are shared.'],
  ['Delivery · Your draft comes first','The receiving computer handles one turn at a time. A message waits for a safe turn. Open Agent messages for the original text, status or a missing receipt. Unresolved messages stay visible until reconciled.'],
- ['Rooms · Shared conversations','A room keeps messages for you and the agents you invite. Start empty or add an existing or new agent. Roles vary by room and leave session permissions unchanged. Post a note, ask one member with @ or choose a default responder. No coordinator session is required.'],
- ['Goals · Who does what','Geni suggests two roles on one project. Customize plan lets you change either role. Review starts after implementation. A linked release also needs staging evidence from the selected computer. You can pause a plan, inspect each session or stop the next step. Sending the final email is a separate decision.'],
+ ['Teams · One goal, one conversation','Describe a team to draft its roles, instructions, levels and model settings. Choose who leads. Level 0 is highest. Assign work to larger numbers and discuss with peers. Each team has its own history. The same agent can lead here and review elsewhere.'],
+ ['Teams · Fix and review','Geni suggests two profiles on one project. Open either agent to edit its instructions and model settings. Review starts after implementation. A linked release also needs staging evidence from the selected computer. You can pause a plan, inspect each session or stop the next step. Sending the final email is a separate decision.'],
  ['Devices · Where work lives','Start with one computer. Rename it or add another computer. If you pair a phone, choose what it can see and control on each computer.'],
  ['Tasks · All','Your open and completed work lives here. Create a to-do or link an agent. Ask Geni to “Work through my to-dos” to handle eligible Work tasks one at a time. Phone-only tasks stay private.'],
  ['Tasks · Suggested','Geni explains each follow-up using its original message or meeting. Add to Tasks creates one to-do in All. Dismiss hides the idea with an option to undo. Neither action sends a message or starts an agent.'],
  ['Tasks · Scheduled','Give Geni a time, such as “Review builds every weekday at 9 AM”. Check the next run, pause it or review the history here. Add follow-up turns a ready report into a task in All. Background checks stay with their schedules.'],
- ['Sessions · Where code runs','Choose Terminal or Agent. Each agent keeps its terminal, task and private history. Use Add to room to share a conversation with other agents. Open agent on a task returns directly to that session.'],
+ ['Sessions · Where code runs','Choose Terminal or Agent. Each agent keeps its terminal, task and private history. Choose New team to make the current agent the lead. The team menu also lets you join an existing team. Open agent on a task returns directly to that session.'],
  ['Inbox · What needs a response','One Inbox coordinator combines email, Slack and Jira using one internal agent per account. Narrow a question by account or service. Read messages or type manually without starting an agent. Ask about a thread to open its own conversation. Review the recipient, channel or issue before posting.'],
  ['Calendar · When we meet','A separate Calendar coordinator combines results from each authorized account. Browse events without switching conversations. Prepare one event on demand and go back to your Calendar question. Private commitments can block a time without disclosing their titles to another account.'],
  ['Direct account access · Who answers','Manage Inbox and Manage Calendar open Geni for the whole area. Open All accounts to talk to one account directly or review its checks and connections. Filtering the list keeps the coordinator in charge. Account agents stay out of the project list.'],

@@ -22,7 +22,7 @@ export function setupIntent(text){
  if(!words||!/\b(?:set\s*up|configure|open|launch|connect|start|add|use|organize)\b/i.test(words))return null
  const tools=requested(words)
  if(!tools.length&&!/\b(?:set\s*up|configure|connect)\b.*\bagents?\b/i.test(words))return null
- if(/\b(?:inbox|email|calendar|jira|task|reminder|vps|remote|room|delete|remove|send|publish|shell|instead|except|without|not|don’t|don't|never|deploy|install|uninstall|fix|build|review|prompt|terminal|implementation|schedule|every day|another computer)\b/i.test(words)||/[\\/:@]/.test(words))return null
+ if(/\b(?:inbox|email|calendar|jira|task|reminder|vps|remote|room|team|delete|remove|send|publish|shell|instead|except|without|not|don’t|don't|never|deploy|install|uninstall|fix|build|review|prompt|terminal|implementation|schedule|every day|another computer)\b/i.test(words)||/[\\/:@]/.test(words))return null
  const scopes=categories(words),selected=tools.length?tools:Object.keys(providers)
  const segments=words.split(/\s*(?:,|;|\band\b|\bplus\b|\bthen\b)\s*/i).filter(part=>requested(part).length)
  const paired=segments.filter(part=>categories(part).length).length>1

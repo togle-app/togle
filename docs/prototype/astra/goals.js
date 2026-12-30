@@ -1,5 +1,6 @@
 // Local, scripted handoffs for Astra. The only "work" is updating the same
 // sample tasks and terminal logs that the two workspace previews can inspect.
+import {roomById,saveRoom} from './team-chat.js'
 import {agentPane,canControlTask,canWrite,linkTask,newSession,profilesFor,taskGroup,updateTask} from './model.js'
 import {goalInstruction,goalProblem,goalRunning,goalTask,goalVisible,releaseGoal,releaseSource,stepAvailable} from './goal-access.js'
 export {goalInstruction,goalProblem,goalRunning,goalTask,goalVisible,releaseGoal,stepAvailable} from './goal-access.js'
@@ -23,6 +24,43 @@ export function goalProfiles(profiles,title){
  return {writer:writer?.id,reviewer:reviewer?.id}
 }
 
+// The checked-fix template is an ordinary two-member team with a separate
+// evidence record. An agent's chat reply cannot advance a verified step.
+export const checkRoles={implement:'Implementer',review:'Reviewer'}
+export function verifiedSpec(plan){
+ return {members:['implement','review'],roles:checkRoles,names:checkRoles,levels:{implement:0,review:0},
+  preset:plan.preset??'auto',models:plan.models??{},prompts:plan.instructions||{}}
+}
+export function startVerifiedTeam(s,plan,device){
+ const scratch=structuredClone(s)
+ const {id,title,host,account,project,writer,reviewer}=plan
+ if(!id||goalProblem(s,plan,device)||!plan.name?.trim()||s.goals.some(g=>g.id===id||
+    g.host===host&&g.account===account&&g.project===project&&g.title===title.trim()&&!['done','stopped'].includes(g.phase)))return false
+ const spec=verifiedSpec(plan)
+ const ids=key=>id+'-'+key+'-session'
+ const map=f=>Object.fromEntries(spec.members.map(k=>[ids(k),f(k)]))
+ const profiles=profilesFor(host,account,s)
+ for(const k of spec.members){
+  const p=profiles.find(x=>x.id===(k==='implement'?writer:reviewer))
+  if(!p||p.needsLogin||p.mail!=='connected'||s.sessions.some(x=>x.id===ids(k)))return false
+  const session=newSession(ids(k),checkRoles[k]+' · '+plan.name,host,p.tool,account,project.trim(),undefined,p.id,scratch)
+  if(!session)return false
+  scratch.sessions.unshift(session)
+ }
+ const teamId='verified-'+id
+ const form={name:plan.name,topic:title,members:spec.members.map(ids),roles:map(k=>checkRoles[k]),levels:map(()=>0),
+  reply:ids('implement'),prompts:map(k=>goalInstruction(plan,k)),preset:spec.preset,models:map(k=>spec.models[k])}
+ // Only the managing computer creates teams. Existing mobile actions can
+ // start a paired check within their grant, without adding a team.
+ if(device!=='desk'||!saveRoom(scratch,device,form,teamId))return false
+ const team=roomById(scratch,teamId)
+ const settings=Object.fromEntries(spec.members.map(k=>[k,team.settings[ids(k)]]))
+ if(!startGoal(scratch,{...plan,settings,teamId},device))return false
+ team.goalId=id
+ Object.assign(s,scratch)
+ return true
+}
+
 function beginStep(s,g,role){
  const profile=profilesFor(g.host,g.account,s).find(p=>p.id===g[role==='implement'?'writer':'reviewer'])
  if(!profile)return false
@@ -31,12 +69,16 @@ function beginStep(s,g,role){
  const prompt=goalInstruction(g,role)
  const id=g.id+'-'+role
  const groupId=id+'-session'
- const createGroup=newSession(groupId,title,g.host,profile.tool,g.account,g.project,undefined,profile.id,s)
+ if(g.teamId){
+  const x=s.sessions.find(a=>a.id===groupId)
+  if(!x||x.project!==g.project||x.host!==g.host||x.account!==g.account||agentPane(x)?.profile!==profile.id||x.taskId)return false
+ }
+ const createGroup=g.teamId?undefined:newSession(groupId,title,g.host,profile.tool,g.account,g.project,undefined,profile.id,s)
  const createTask={id,title,prompt,host:g.host,account:g.account,status:'todo',time:'now',goalId:g.id,role}
- if(!createGroup||!linkTask(s,g.device,{taskId:id,groupId,createTask,createGroup,profile:profile.id}))return false
+ if(!g.teamId&&!createGroup||!linkTask(s,g.device,{taskId:id,groupId,createTask,createGroup,profile:profile.id}))return false
  const task=goalTask(s,g,role)
  const session=taskGroup(s,task)
- agentPane(session).log.push({cmd:prompt,goalId:g.id,lines:[review?'Inspecting the proposed change…':'Working on the local change…']})
+ agentPane(session).log.push({cmd:prompt,goalId:g.id,...(g.settings?{setting:g.settings[role],team:g.teamId}:{}),lines:[review?'Inspecting the proposed change…':'Working on the local change…']})
  updateTask(s,id,{status:'working',progress:review?'Reviewing the proposed change…':'Preparing a local change…'})
  g.phase=role
  return true

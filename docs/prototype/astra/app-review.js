@@ -45,12 +45,12 @@ export function ownerReview(s,r){
    !scope?'Check your access to this email.':''
   return {mail,message,note,blocked:!!note,token:token(scope,message?.id)}
  }
- if(action==='rooms.create'){
+ if(action==='teams.create'){
   const choices=roomChoices(s,'desk').filter(x=>x.host==='pc'&&x.account===account&&agentReady(s,x))
   const ids=choice.members||[]
   const members=ids.map(id=>choices.find(x=>x.id===id))
-  const note=!roomWriter(s,'desk')?'Room changes are paused.':input.name.trim().startsWith('#')?'Use the name without #.':
-   s.rooms?.some(r=>r.name.toLowerCase()===input.name.trim().toLowerCase())?'This room already exists.':
+  const note=!roomWriter(s,'desk')?'Team changes are paused.':input.name.trim().startsWith('#')?'Use the name without #.':
+   s.rooms?.some(r=>r.name.toLowerCase()===input.name.trim().toLowerCase())?'This team already exists.':
    members.length>roomMembers||members.includes(undefined)||new Set(ids).size!==ids.length?'Check the selected sessions.':''
   return {choices,ids,note,blocked:!!note,token:token(members.map(x=>x&&[x.id,x.title,x.taskId,ruleKey(s,x,agentPane(x).profile)]))}
  }
@@ -73,7 +73,7 @@ function apply(s,r,plan){
   case 'tasks.create':
    if(!addChecklistTask(s,'desk',{id,account,host:'pc',title:input.title,status:'todo'}))return
    return {result:{created:true},local:{page:'tasks',id}}
-  case 'rooms.create':
+  case 'teams.create':
    if(!saveRoom(s,'desk',{name:input.name,members:plan.ids},id))return
    return {result:{members:plan.ids.length},local:{page:'rooms',id}}
   case 'inbox.draft':
