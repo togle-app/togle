@@ -91,7 +91,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # Keep a known readable workspace revision until the migration baseline changes.
-          ref: e5971da1fdeef8decab929639333a59c763ab3c0
+          # It is the first one that starts agents in a terminal, as the fixture expects.
+          ref: 7af9266eb82b40483c07f606e41523b13f25959b
           path: linux-desktop-baseline
           persist-credentials: false
       - uses: actions/setup-node@v4

@@ -10,7 +10,8 @@ const windows = process.platform === 'win32'
 const host = process.argv[2] ? path.resolve(process.argv[2])
   : path.join(__dirname, '..', 'target', 'debug', windows ? 'togle-native-host.exe' : 'togle-native-host')
 const olderHost = process.argv[3] && path.resolve(process.argv[3])
-const tmp = fs.realpathSync(os.tmpdir())
+// Windows can name this folder RUNNER~1. The host answers with its long name.
+const tmp = fs.realpathSync.native(os.tmpdir())
 const root = fs.mkdtempSync(path.join(tmp, 'togle-claude-copy-'))
 const endpoint = windows ? 'togle-claude-copy-' + randomUUID() : path.join(root, 'ipc', 'host.sock')
 const data = path.join(root, 'data')
@@ -162,7 +163,7 @@ check().catch(error => {
     processHost.kill()
     await exited
   }
-  const resolved = fs.realpathSync(root)
+  const resolved = fs.realpathSync.native(root)
   assert.equal(path.dirname(resolved), tmp)
   assert(path.basename(resolved).startsWith('togle-claude-copy-'))
   fs.rmSync(resolved, {recursive:true, force:true})
