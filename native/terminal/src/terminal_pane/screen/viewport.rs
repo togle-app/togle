@@ -191,10 +191,43 @@ impl Viewport {
         } else if self.top < self.bottom {
             self.pinned = false;
         }
-        if program {
-            -((from_history + leftover) as i32)
+        let rest = if program {
+            from_history + leftover
         } else {
-            -(from_history as i32)
+            from_history
+        };
+        // A wheel can report any number, and the smallest one has no opposite.
+        0_i32.saturating_sub_unsigned(rest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wheel_that_reports_an_absurd_number_ends_nothing() {
+        for (top, back) in [(10, 0), (10, 5), (3, 0), (0, 50_000)] {
+            for program in [false, true] {
+                for steps in [i32::MIN, i32::MIN + 1, i32::MAX] {
+                    let mut viewport = Viewport {
+                        top,
+                        bottom: 10,
+                        ..Default::default()
+                    };
+                    let rest = viewport.vertical(steps, back, program);
+                    assert!(rest == 0 || rest.signum() == steps.signum(), "{rest}");
+                    assert!(viewport.top <= 10);
+                }
+            }
         }
+        let mut viewport = Viewport {
+            top: 10,
+            bottom: 10,
+            ..Default::default()
+        };
+        assert_eq!(viewport.vertical(i32::MIN, 5, true), i32::MIN);
+        assert_eq!(viewport.vertical(-7, 5, true), -7);
+        assert_eq!(viewport.vertical(-7, 5, false), -5);
     }
 }
