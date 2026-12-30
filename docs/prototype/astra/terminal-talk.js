@@ -146,6 +146,9 @@ export function planPrompt(s,device,x,text,refs){
 }
 function writeLog(x,cmd,lines,extra={}){
  const p=agentPane(x)
+ // The first recorded outgoing request establishes a conversation too.
+ // Preserve the original binding on the next update.
+ if(x.conversation==='first')x.conversation='saved'
  p.log=[...p.log.slice(-99),{cmd,lines,...extra}]
 }
 const busy=(s,x)=>['working','waiting','paused'].includes(sessionStatus(s,'desk',x))||

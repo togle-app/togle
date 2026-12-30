@@ -9,7 +9,7 @@ import {Btn,Modal,ToolMark,useDesk,I} from './ui'
 // Same agent, independent memberships. Selecting a context only affects
 // new goals. It cannot redirect replies from a running task.
 export function AgentLevels({id}){
- const {s,device,change,close,show}=useDesk()
+ const {s,device,change,close,show,go}=useDesk()
  const x=s.sessions.find(t=>t.id===id)
  const active=x&&selectedTeam(s,x)
  const choose=t=>{if(change(d=>setTeam(d,device,id,t)))close()}
@@ -17,14 +17,17 @@ export function AgentLevels({id}){
   <Btn icon="plus" kind="soft" onClick={()=>show('roomSetup',{lead:id})}>New team</Btn>
   {s.rooms.some(r=>!r.members.includes(id))&&<Btn kind="text" onClick={()=>show('roomSetup',{invite:id})}>Add to team</Btn>}
   <span className="grow"/><Btn onClick={close}>Done</Btn></>}>
-  <p>Choose a team for your next request. Earlier work keeps its original team.</p>
+  <p>Choose who your next request is for. Opening a team leaves this session unchanged.</p>
   <div className="team-contexts">
    <button aria-pressed={!active} onClick={()=>choose('')}>Personal session<small>Discuss with agents outside a team</small></button>
    {s.rooms.filter(t=>t.members.includes(id)).map(t=><div className="row" key={t.id}>
     <button className="grow" aria-pressed={t===active} onClick={()=>choose(t.id)}>
      <b>#{t.name}</b><small>{t.roles[id]} · Level {t.levels[id]}</small>
     </button>
-    <Btn kind="text" label={'Edit '+t.name+' team'} onClick={()=>show('roomSetup',{id:t.id,inspect:id})}>Edit role</Btn>
+    <div className="row team-links">
+     <Btn kind="text" label={'Edit '+t.name+' team'} onClick={()=>show('roomSetup',{id:t.id,inspect:id})}>Edit role</Btn>
+     <Btn kind="outline" label={'Open team '+t.name} onClick={()=>go('rooms',t.id)}>Open<I n="arrowRight" s={13}/></Btn>
+    </div>
    </div>)}
   </div>
  </Modal>

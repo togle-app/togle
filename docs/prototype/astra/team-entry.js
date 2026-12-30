@@ -37,9 +37,11 @@ export function existingTeam(s,brief,target){
  const hits=s.rooms.filter(t=>target?t.name.toLowerCase()===target.toLowerCase():
   t.name.length>2&&(' '+text+' ').includes(' '+t.name.toLowerCase()+' '))
  if(hits.length!==1)return null
- if(!target&&s.sessions?.length){
+ if(s.sessions?.length){
   const people=s.sessions.filter(x=>agentPane(x)&&visible(s,'desk',x.host))
   const mentioned=namedMembers(brief,people,people)
+  if(mentioned.excluded.some(row=>row.ids.some(k=>hits[0].members.includes(k))))return null
+  if(target)return hits[0]
   if(mentioned.unresolved.some(h=>h.name.toLowerCase()!==hits[0].name.toLowerCase())||
      mentioned.hits.some(h=>!hits[0].members.includes(h.x.id)))return null
  }
@@ -58,11 +60,11 @@ export function teamDestination(s,device,text,account){
  if(!/^(?:fix|build|improve|implement|refactor|debug|optimi[sz]e|make|delegate)\b/i.test(action)||
     !/\b(?:with|delegate)\b/i.test(action))return null
  const directory=s.sessions.filter(x=>agentPane(x)&&visible(s,device,x.host))
- const {hits,unresolved}=namedMembers(action,directory,directory)
+ const {hits,unresolved,excluded}=namedMembers(action,directory,directory)
  const named=new Set(hits.map(h=>h.x.id))
  const review={brief,plain:true,run:false}
  if(named.size<2)return null
- if(changeRoster.test(action)||/\bleads?\b/i.test(action)||unresolved.length)return review
+ if(changeRoster.test(action)||/\bleads?\b/i.test(action)||unresolved.length||excluded.length)return review
  const match=(s.rooms||[]).filter(t=>t.reply&&t.members.includes(t.reply)&&
   (!addressed||t.names[t.reply]?.toLowerCase()===addressed[1].toLowerCase())&&
   [...named].every(k=>t.members.includes(k))&&t.members.every(k=>{
@@ -96,7 +98,11 @@ export function proposeRoster(s,device,text,{lead,previous,account,extra=[]}={})
  for(const item of p.unresolved||[]){
   const named=directory.filter(x=>item.ids.includes(x.id))
   const live=named.filter(x=>!x.archived)
-  if(live.length===1)item.reason=reason(live[0])
+  if(live.length===1){
+   const x=live[0]
+   item.reason=reason(x)
+   if(x.closed&&!x.frozen)item.stopped=x.id
+  }
   item.candidates=choices.filter(x=>!p.members.includes(x.id)&&!extra.some(a=>a.id===x.id))
     .map(x=>x.id).sort((a,b)=>Number(item.ids.includes(b))-Number(item.ids.includes(a)))
  }

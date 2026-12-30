@@ -165,6 +165,21 @@ export const teamChatCases=[{
   'You have an unsent message in the app engineer’s terminal. The team has a separate Inbox request ready to send.',
   'Send the team request. Watch Stu finish while Opensource waits.|Choose Open draft. Submit your own message or clear it.|Return to Teams and read the lead’s answer.',
   'The draft stays in the original terminal. The team can see why the worker is waiting. The remaining assignment starts once the input is empty and your turn has ended.',
-  'Opening a session never submits text. Keep the original assignment while another viewer disconnects. A late keystroke must not answer a new prompt.']
+  'Opening a session never submits text. Keep the original assignment while another viewer disconnects. A late keystroke must not answer a new prompt.'],
+ ['discover','Find Teams before anyone sends a message',{entry:'terminal',mode:'local',fixture:'teamTogle',tier:'free',basis:'Astra proposal'},
+  'There are no teams or unread messages. You have normal agent sessions and a private terminal draft.',
+  'Leave a draft in Storefront and open Teams in the sidebar.|Choose Use an example and Review team. Cancel, return to Sessions, then open Teams again.|Create the team with Send goal off. Visit Market & Design and open the same team from its header.',
+  'Teams is visible from the start. One shared editor keeps the initial description when you leave. Creating the team puts the request in its composer without dispatching work. Opening a team never changes which team a session addresses.',
+  'Find Open Teams in Jump to or use Alt+7 outside a text field. A long description stays editable. The phone points to the computer for team setup.'],
+ ['continue','Continue a stopped teammate during setup',{...start,fixture:'teamStopped',basis:'Astra proposal'},
+  'Togle Opensource stopped during a desktop update. The original session still has a private draft.',
+  'Use the example and review the team. Check the stopped session’s name, account, folder and computer.|Choose Continue on save. Cancel and review again to see that it is still stopped.|Choose Continue on save again. Create the team, then open the worker’s session from Team members.',
+  'The original worker returns with its own draft and Level 1. The team goal is still a draft. Nobody receives private terminal text.',
+  'Do not restart a session from a name match. Verify the same saved conversation, profile and folder at save. If that fails, keep the draft and explain why. Do not silently create another agent or promote a worker when the lead is missing.'],
+ ['pickup','A saved goal is waiting for the lead',{...start,fixture:'teamPickup',basis:'Astra proposal'},
+  'The team already has your request. The original lead stopped after an update and checks its messages manually.',
+  'Choose Continue Market & Design.|Check the waiting status. The same request should still appear once.|Choose Simulate agent check to see the lead collect the goal.',
+  'Togle identifies the person or agent it is waiting for. Restoring the session keeps the goal queued. A check by the addressed lead starts one turn.',
+  'Simulate agent check belongs only to this preview. Real pickup happens when the recipient checks its mailbox. No new message, change of settings or automatic retry is needed.']
  ]
 }]

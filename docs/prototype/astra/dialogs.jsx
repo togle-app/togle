@@ -207,7 +207,6 @@ function Palette(){
  const [q,set]=useState(''),[idx,highlight]=useState(0)
  const items=[
   ['geniSpark','Ask Geni','Alt G',()=>ask()],
-  ...(device==='desk'?[['hash','New team','Teams',()=>show('roomSetup')]]:[]),
   ['history','Conversation history','Ask Geni → History',()=>browseGeni()],
   ['plus','New task','Tasks',()=>show('newTask')],
   ['terminal','New terminal','Shell',()=>show('newSession',{plain:true})],
@@ -220,6 +219,7 @@ function Palette(){
   ['mail','Sent messages','Inbox',()=>show('sent')],
   ['keyboard','Keyboard shortcuts','Guide',()=>show('commands')],
   ...pages.map(([id,label,icon],i)=>[icon,'Open '+label,'Alt '+(i+1),()=>go(id)]),
+  ...(device==='desk'?[['team','New team','Teams',()=>show('roomSetup')]]:[]),
   ...(s.rooms||[]).map(r=>['hash','#'+r.name,'Teams',()=>go('rooms',r.id)]),
   ...s.sessions.filter(e=>sessionVisible(s,device,e)).map(x=>['terminal',x.title+' · '+x.tool,s.devices[x.host].name,()=>go('agents',x.id)]),
   ...s.tasks.filter(e=>visible(s,device,e.host)).map(t=>['tasks',t.title,s.devices[t.host].name,()=>go('tasks',t.id)]),
@@ -228,7 +228,7 @@ function Palette(){
  ].filter(([icon,name,detail])=>(name+' '+detail).toLowerCase().includes(q.toLowerCase()))
  const choose=index=>{highlight(index);document.getElementById('suggest-'+device+'-'+index)?.scrollIntoView({block:'nearest'})}
  return <Modal title="Search and commands" close={close} className="palette">
- <label className="inline-search"><I n="search"/><input aria-label="Find commands, rooms, tasks, people or sessions" data-start placeholder="Find a command, room, task, person or session…" value={q} onChange={e=>{set(e.target.value);highlight(0)}} onKeyDown={e=>{
+ <label className="inline-search"><I n="search"/><input aria-label="Find commands, teams, tasks, people or sessions" data-start placeholder="Find a command, team, task, person or session…" value={q} onChange={e=>{set(e.target.value);highlight(0)}} onKeyDown={e=>{
    if(e.key==='Enter'){e.preventDefault();if(items[idx])items[idx][3]();else ask(q)}
    if(items.length&&['ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();choose((idx+(e.key==='ArrowUp'?-1:1)+items.length)%items.length)}
  }}/></label>

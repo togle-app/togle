@@ -45,7 +45,7 @@ import {Guide} from './guide'
 
 const query=new URLSearchParams(location.search)
 const savedReview=embeddedReview(document.querySelector('meta[name="astra-review"]')?.content)
-const previewName=()=>location.hash.slice(1).split(/[&/]/)[0].toLowerCase().replace(/^queue$/,'checks')
+const previewName=()=>location.hash.slice(1).split(/[&/]/)[0].toLowerCase().replace(/^queue$/,'checks').replace(/^teams$/,'rooms')
 const firstPage=previewName()
 const initialMode=id=>id==='plans'?'local':id==='start'?'setup':scenarios.some(([key])=>key===id)?id:
  ['phone','both','two-devices'].includes(id)||['phone','both'].includes(query.get('view'))||matchMedia('(max-width: 640px)').matches?'daily':'local'

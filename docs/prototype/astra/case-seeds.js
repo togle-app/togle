@@ -13,7 +13,7 @@ import {markDue} from './follow-up.js'
 import {setReplyDraft} from './release-drafts.js'
 import {startMeeting,finishMeeting} from './live.js'
 import {sampleCommand,sessionById} from './session-state.js'
-import {saveRoom,roomAsk,settleRooms,reviewRoomPost} from './team-chat.js'
+import {saveRoom,roomAsk,roomById,settleRooms,reviewRoomPost} from './team-chat.js'
 import {sessionPermissionReview,beginSessionPermission,enableSessionPermission} from './session-permission.js'
 import {applySourceCheck,reviewSourceCheck} from './check-status.js'
 import {changeMembership,planAction,signIn} from './access.js'
@@ -356,6 +356,21 @@ export const fixtures={
    x.title=title
   }
  },
+ teamStopped:s=>{
+  if(fixtures.teamDirectory(s)===false)return false
+  const x=sessionById(s,'open')
+  writePrompt(s,'desk:open:'+agentPane(x).id,'Keep my notes for tomorrow.')
+  return closeForUpdate(s,x)
+ },
+ teamPickup:s=>{
+  if(fixtures.teamDirectory(s)===false)return false
+  if(!saveRoom(s,'desk',{name:'Togle',members:['lead','open'],roles:{lead:'Lead',open:'App engineer'},
+    levels:{lead:0,open:1},reply:'lead'},'togle'))return false
+  const lead=sessionById(s,'lead')
+  lead.channelMode='pull'
+  if(!closeForUpdate(s,lead))return false
+  return roomAsk(s,'desk','togle',roomById(s,'togle').version,'lead','Check the team editor after the update.',Date.now(),'saved-goal')
+ },
  teamLayoutIssue:s=>{
   if(fixtures.teamDirectory(s)===false)return false
   s.teamLayoutIssue=true
@@ -480,6 +495,8 @@ export const fixtures={
  freeGuest:s=>{s.liveAI=null;signIn(s,'desk',false)},
  directTeam:s=>{
   fixtures.freeGuest(s)
+  // These particular demo sessions have automatic pickup already enabled.
+  for(const x of s.sessions)if(agentPane(x))x.channelMode='checking'
   const task=s.tasks.find(t=>t.id===sessionById(s,'api').taskId)
   task.status='ready'
   s.release.reportRevision='76ccf01'
@@ -488,6 +505,7 @@ export const fixtures={
  localTeam:s=>{
   fixtures.directTeam(s)
   const x=newSession('planner','Product','pc','Claude Code','work','storefront',undefined,'local-claude',s)
+  x.channelMode='checking'
   s.sessions.push(x)
   saveRoom(s,'desk',{name:'website',topic:'Landing page copy',members:['store'],levels:{store:2},roles:{store:'Reviewer'}},'website')
   return saveRoom(s,'desk',{name:'release',topic:'Check the CSV export and staging results before Maya’s call',
@@ -526,6 +544,7 @@ export const fixtures={
   return !!review&&beginSessionPermission(s,'desk',review)&&enableSessionPermission(s,'desk',review)
  },
  teamRemote:s=>{
+  for(const id of ['store','api'])sessionById(s,id).channelMode='checking'
   const task=s.tasks.find(t=>t.id==='api')
   task.status='ready'
   task.answer='The staging report covers 76ccf01. The export fix on 3bf18a2 is still unverified.'
@@ -535,6 +554,7 @@ export const fixtures={
    members:['store','api'],roles:{store:'Engineer',api:'Reviewer'}},'release')
  },
  teamPaired:s=>{
+  for(const id of ['store','web'])sessionById(s,id).channelMode='checking'
   if(!saveRoom(s,'desk',{name:'release',topic:'Verify the CSV dates',members:['store','web'],roles:{store:'Engineer',web:'Designer'}},'release'))return false
   const r=s.rooms[0]
   roomAsk(s,'desk',r.id,r.version,'store','@Storefront Which dates did the local CSV test use?',Date.now()-1500)

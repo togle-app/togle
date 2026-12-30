@@ -123,14 +123,16 @@ export function suggestTeam(text,people,previous=null,makeAgent,leadId,directory
  const members=[...(previous?.members||[]),...work.map(x=>x.id)]
  if(members.length+missing.length>6)return {error:'This preview supports six agents. Choose who to include.'}
  const names={...previous?.names,...Object.fromEntries(work.map(x=>[x.id,x.title]))}
- const reply=previous?.reply||explicitLead?.id||work[0]?.id||''
+ // Don't promote a worker while a named lead is still being resolved.
+ const awaitingLead=unresolved.some(item=>matchRole(item)==='Lead')
+ const reply=previous?.reply||explicitLead?.id||(!awaitingLead&&work[0]?.id)||''
  for(const x of work){
   const role=roles[x.id]|| (x.id===reply?'Lead':roleOf(x))
   roles[x.id]=role
   levels[x.id]=x.id===reply?0:role==='Reviewer'&&(/discuss|peer|advis/.test(lower)||says(x,' reviews'))?0:1
  }
  const title=prompt.match(/(?:called|named)\s+["“]?([\w-]+)/i)?.[1]||
-  (/\btogle\b/.test(lower)?'Togle':/release|ship|launch/.test(lower)?'Release':project||'New team')
+  (/\btogle\b/.test(lower)?'Togle':/release|ship|launch/.test(lower)?'Release':project||'My team')
  const team={name:previous?.name||title,topic:previous?.topic||prompt,members,roles,levels,names,reply}
  return {...team,fresh,missing,unresolved,unused,...(unresolved.length?{error:unresolved[0].reason}:{}),prompts:{...previous?.prompts,...Object.fromEntries(work.map(x=>[x.id,rolePrompt(team,x.id)]))}}
 }

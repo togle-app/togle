@@ -1,7 +1,7 @@
 import React,{useLayoutEffect,useState} from 'react'
 import {Btn,I,Orb,ToolMark} from './ui'
 const trials=[
- ['hash','Share a conversation','Teams','In #release, open Members to see who is involved. Use @Storefront to ask one agent about the CSV dates. Read the answer in the team.','rooms','desk'],
+ ['team','Share a conversation','Teams','In #release, open Members to see who is involved. Use @Storefront to ask one agent about the CSV dates. Read the answer in the team.','rooms','desk'],
  ['history','Find a conversation','Ask Geni → History','Choose Inbox or Calendar and pin a conversation. Select All to find it at the top. Live keeps questions with the finished call on desktop.','history','desk'],
  ['mail','Keep each reply in its own chat','Inbox','Start a reply with Geni. Pin the conversation, switch to another email and ask Geni a question about it. Choose History in the Geni panel to find both conversations.','inbox','desk'],
  ['mic','Keep live questions private','Live meeting','Connect the sample account, start support and ask a question. Finish the call and compare Private session with the shared calendar recap.','live-setup','desk'],
@@ -192,7 +192,7 @@ export function Guide({close,jump,openCases}){
  ['Geni · When to interrupt','Geni shows questions, problems and approvals in Decisions. Check Activity for routine reports and optional preparation. If several conversations or meetings match, Geni asks you to choose.'],
  ['Terminal · Direct messages','Ask one agent to work with another by name. Use % to choose the exact agent, project or profile. Agents across your workspace can act on requests with their usual tools. Only the request and answer are shared.'],
  ['Delivery · Your draft comes first','The receiving computer handles one turn at a time. A message waits for a safe turn. Open Agent messages for the original text, status or a missing receipt. Unresolved messages stay visible until reconciled.'],
- ['Teams · One goal, one conversation','Describe a team to draft its roles, instructions, levels and model settings. Choose who leads. Level 0 is highest. Assign work to larger numbers and discuss with peers. Each team has its own history. The same agent can lead here and review elsewhere.'],
+ ['Teams · One goal, one conversation','Open Teams in the sidebar or choose New team in a session. Describe the work, then review the suggested members, instructions and models. Level 0 is highest. Assign work to larger numbers and discuss with peers. Each team keeps its own roles and history.'],
  ['Teams · Fix and review','Geni suggests two profiles on one project. Open either agent to edit its instructions and model settings. Review starts after implementation. A linked release also needs staging evidence from the selected computer. You can pause a plan, inspect each session or stop the next step. Sending the final email is a separate decision.'],
  ['Devices · Where work lives','Start with one computer. Rename it or add another computer. If you pair a phone, choose what it can see and control on each computer.'],
  ['Tasks · All','Your open and completed work lives here. Create a to-do or link an agent. Ask Geni to “Work through my to-dos” to handle eligible Work tasks one at a time. Phone-only tasks stay private.'],

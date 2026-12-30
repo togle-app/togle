@@ -18,7 +18,7 @@ export const steps=[
  ['devices','Devices','Unclear dependencies','Start on one computer.','Rename a device or add another.'],
  ['phone','Phone','Duplicate requests','One answer updates both screens.','Answer on the phone and watch the desktop.']
 ]
-export const slug=key=>({agents:'terminal',meetings:'calendar',setup:'start'}[key]||key)
+export const slug=key=>({agents:'terminal',meetings:'calendar',setup:'start',rooms:'teams'}[key]||key)
 export function PreviewBar({step,jump,layout,setLayout,mode,reset,theme,setTheme,guide,setGuide,setFull,openCases}){
  const [expanded,setExpanded]=useState(false)
  const [,,before,why,trial]=steps.find(([id])=>id===step)||steps[1]

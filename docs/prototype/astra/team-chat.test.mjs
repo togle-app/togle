@@ -23,7 +23,10 @@ const decide=(s,choice='once',now=0)=>reviewRoomPost(s,'desk','release',chat(s).
 const save=(s,patch={},r=chat(s))=>saveRoom(s,'desk',{...r,...patch},r.id)
 test('all team cases are playable and the local examples are Free',()=>{
  const all=cases.filter(c=>c.area==='room')
- assert.equal(all.length,32)
+ assert.equal(all.length,35)
+ assert.equal(findCases('TEAM-35')[0].id,'room-pickup')
+ assert.equal(findCases('TEAM-34')[0].id,'room-continue')
+ assert.equal(findCases('TEAM-33')[0].id,'room-discover')
  assert.equal(findCases('TEAM-27')[0].id,'room-choose')
  assert.equal(findCases('TEAM-29')[0].id,'room-negative')
  assert.equal(findCases('TEAM-01')[0].id,'room-shared')

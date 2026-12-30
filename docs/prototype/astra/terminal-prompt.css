@@ -1,5 +1,4 @@
 .terminalwrap .pane{container:terminal-pane / size}
-.level-link{max-width:48%}
 .terminal-entry{position:relative;padding:0 20px 14px;font:440 var(--terminal-size,14px)/1.5 var(--mono);min-width:0}
 .terminal-entry .prompt{margin:0;align-items:flex-start;gap:9px}
 .terminal-entry .prompt:focus-within{border-color:#697bbb;box-shadow:0 0 0 2px #738af019}

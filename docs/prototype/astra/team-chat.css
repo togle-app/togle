@@ -16,12 +16,19 @@
  .room-input button.text{font-size:12px}
  .room-input>.row{gap:4px}
 }
-.level-link{display:inline-flex;align-items:center;gap:3px;color:var(--accent);font-weight:600;flex:none;max-width:48%;padding:0 3px 0 0}
-.level-link:hover{text-decoration:underline}
+.sessiontop .session-teams{max-width:min(210px,29cqw)}
+.sessiontop .session-teams>svg{flex:none}
+@container detail (max-width:520px){
+ .sessiontop .session-teams{width:32px;padding-inline:0}
+ .sessiontop .session-teams>:not(:first-child){display:none}
+}
 .team-contexts{display:grid;gap:6px;margin-top:16px}
 .team-contexts>button,.team-contexts>.row>button:first-child{display:grid;padding:10px;text-align:left;border:1px solid var(--line);border-radius:10px}
 .team-contexts [aria-pressed=true]{color:var(--accent);background:var(--tint)}
 .team-contexts small{color:var(--muted)}
+.team-contexts .row{flex-wrap:wrap;gap:6px}
+.team-contexts .row>button.grow{flex:1 1 170px;overflow-wrap:anywhere}
+.team-links{margin-left:auto}
 .team-brief{display:grid;gap:12px}
 .team-brief label{font:650 18px var(--head)}
 .team-brief textarea,.team-suggest textarea,.role-detail textarea,.room-form textarea{color:var(--ink);background:var(--field);width:100%;padding:12px;border:1px solid var(--border);border-radius:10px;font:inherit;resize:vertical;line-height:1.55}
@@ -141,7 +148,9 @@
 .room-post>.orb{margin:0 1px}
 .room-fold>.btn{font-size:12.5px;padding-inline:3px}
 .room-activity,.room-issue{margin:14px 0 2px;line-height:1.55;font-size:13px;color:var(--muted)}
-.room-activity .btn{font-size:12px;white-space:nowrap}
+.room-activity{flex-wrap:wrap}
+.room-activity .grow{flex-basis:min(210px,78%);overflow-wrap:anywhere}
+.room-activity .btn{font-size:12px;max-width:100%;white-space:normal;overflow-wrap:anywhere;height:auto;min-height:32px}
 .room-issue{padding:12px 14px;background:var(--field);border-radius:12px}
 .room-issue .btn{margin-left:5px}
 .team-progress{border:1px solid var(--line);display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
@@ -199,7 +208,8 @@
 .rc-page{display:flex;flex:1;min-height:0;min-width:0;background:var(--paper);container:rooms / inline-size}
 .rc-list{display:flex;flex-direction:column;background:var(--list);border-right:1px solid var(--line);width:clamp(220px,24cqw,312px);flex:none;min-height:0}
 .rc-list header{padding:18px 16px 16px 20px;gap:6px}
-.rc-list h2{font-size:21px;letter-spacing:-.6px}
+.rc-list h2,.team-first>header h2{font-size:21px;letter-spacing:-.6px}
+.rc-list header .btn{font-size:12px;padding-inline:9px;gap:4px}
 .rc-list .scroller{padding:0 8px}
 .rc-list>small,.rc-list p{color:var(--muted);padding:15px 18px;font-size:12px;gap:8px}
 .rc-channel{width:100%;padding:12px 11px;text-align:left;border-radius:10px;display:grid;grid-template-columns:minmax(0,1fr);gap:6px;color:var(--body)}
@@ -213,7 +223,20 @@
 .rc-channel i{border-radius:50%;background:var(--accent);width:7px;height:7px}
 .rc-channel i.hold{background:#e7af4a}
 .rc-chat{min-width:0;container:conversation / inline-size}
-.rc-empty{display:grid;place-items:center}
+.team-first{min-width:0;display:flex;flex-direction:column}
+.team-first>header{padding:15px 20px;min-height:62px;gap:8px;border-bottom:1px solid var(--line)}
+.rc-empty{display:grid;place-items:center;min-height:0;padding:clamp(14px,4cqw,40px)}
+.team-start{width:min(100%,558px);min-width:0;display:grid;justify-items:center;gap:12px;text-align:center;padding-bottom:min(6vh,42px)}
+.team-mark{display:grid;place-items:center;border-radius:17px;width:54px;height:54px;color:var(--accent);background:var(--tint);margin-bottom:5px}
+.team-start h2{font-size:clamp(22px,4.2cqw,28px);letter-spacing:-.8px;line-height:1.2}
+.team-start p{color:var(--muted);font-size:14px;line-height:1.55;max-width:405px;margin:0;text-wrap:balance}
+.team-start-input{margin-top:11px;text-align:left;width:100%;min-width:0;padding:14px;background:var(--field);border-radius:16px;border:1px solid var(--border);box-shadow:0 6px 22px #11152a09}
+.team-start-input:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--surface-glow)}
+.team-start-input textarea{width:100%;background:transparent;outline:0;box-shadow:none;border:0;resize:vertical;min-height:66px;max-height:180px;line-height:1.55;font-size:14px;padding:1px 3px;border-radius:0}
+.team-start-input>.row{margin-top:9px;gap:6px}
+.team-start-input small{font-size:12px;color:var(--muted);padding-left:4px}
+.team-start-input [role=alert]{color:var(--warn)}
+.team-start-input .team-example{padding:5px 4px}
 .rc-head{gap:8px;min-height:68px;padding:11px 20px;border-bottom:1px solid var(--line)}
 .rc-head strong{font-size:17px;gap:4px;line-height:1.45;min-width:0}
 .rc-head .headtitle{min-width:0}
@@ -246,10 +269,13 @@
 .rc-choices input{background:transparent;min-width:0;flex:1;font-size:13px}
 .rc-choices .scroller{max-height:162px}
 .rc-choices .scroller>small{display:block;padding:12px}
-.rc-choices .scroller button{width:100%;gap:10px;padding:8px 12px;text-align:left;font-size:13px}
-.rc-choices button small{max-width:47%}
-.rc-choices button>svg{color:var(--accent)}
-.rc-choices .room-icon{width:24px;height:24px}
+.rc-choices .scroller button{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;width:100%;gap:2px 10px;padding:8px 12px;text-align:left;font-size:13px}
+.rc-choices button .agent-title,.rc-choices button small{grid-column:2;overflow-wrap:anywhere}
+.rc-choices button .agent-title{font-weight:550}
+.rc-choices button>svg,.rc-choices button>b{grid-column:3;grid-row:1/3;color:var(--accent)}
+.rc-choices button>b{font-weight:600}
+.narrow .rc-choices button>b{grid-column:2/4;grid-row:3;margin-top:3px}
+.rc-choices .room-icon{grid-row:1/3;width:24px;height:24px}
 .rc-choices .room-icon svg{width:15px}
 .room-delete.btn{font-size:12px;color:var(--muted)}
 .room-delete.btn:hover{color:#e77680}
@@ -270,6 +296,9 @@
 }
 @container rooms (max-width:630px){
  .rc-list:not(:only-child){width:152px}
+ .rc-list:not(:only-child) header .btn span{display:none}
+ .rc-list:not(:only-child) header .btn{padding-inline:6px}
+ .team-start{padding-bottom:0}
  .rc-channel>span+span{margin-left:0}
  .rc-head .rc-count{padding:3px 5px}
  .rc-members .rc-role{max-width:26%}

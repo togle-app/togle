@@ -6,13 +6,26 @@ import {beginDevUpdate,devState,advanceDevUpdate} from './dev-update.js'
 import {fixtures} from './case-seeds.js'
 import {continueSaved,savedSource} from './session-state.js'
 import {closeForUpdate,reopenRecipient,resumeOffer,restoreOffer,restoreSavedSession} from './session-recovery.js'
-import {recordTalk,sampleAgentCheck,settleTalk,waitReason,nextTalk,writePrompt,withdrawUnread,sessionMessages} from './terminal-talk.js'
+import {recordTalk,sampleAgentCheck,settleTalk,waitReason,nextTalk,writePrompt,withdrawUnread,sessionMessages,submitPrompt} from './terminal-talk.js'
 
 const afterUpdate=()=>{
  const s=seed('local')
  fixtures.terminalContinue(s)
  return structuredClone(s)
 }
+test('The first outgoing message keeps a restored teammate resumable after another update',()=>{
+ const s=afterUpdate(),[x]=s.sessions
+ for(const q of s.talkLog)assert.ok(withdrawUnread(s,q.id,q.to))
+ x.archived=true
+ assert.ok(restoreSavedSession(s,'desk',x.id,restoreOffer(s,'desk',x)))
+ assert.ok(reopenRecipient(s,'desk',x.id,resumeOffer(s,'desk',x).source))
+ const request='Ask Market & Design to review'
+ writePrompt(s,'desk:'+x.id+':'+x.tabs[0].id,request)
+ assert.deepEqual(submitPrompt(s,'desk',x.id,request).contacts,['lead'])
+ assert.ok(closeForUpdate(s,x))
+ assert.ok(resumeOffer(s,'desk',x).source)
+ assert.equal(x.conversation,'saved')
+})
 test('Continue attaches a verified earlier conversation to its original task once',()=>{
  const s=seed('local')
  fixtures.terminalRecover(s)

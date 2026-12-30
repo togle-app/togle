@@ -281,7 +281,7 @@ export function Geni({hidden}){
   area?.page==='inbox'?[['What needs a reply?','inbox','summary'],['Draft a reply','reply','reply'],['Check inbox sources','plug','areaSources']]:
   area?.page==='meetings'?[['Plan my day','calendar2','agenda'],['Find 30 free minutes','clock','free'],['Prepare for a meeting','geniSpark','brief']]:
   page==='devices'?[...computers(s).slice(0,3).map(id=>['What depends on '+s.devices[id].name+'?',s.devices[id].icon,'impact']),['Check my agents','terminal','work']]:
-  !useLocal?[['What needs my attention?','inbox','summary'],['Prepare my next meeting','calendar2','brief'],...(device==='desk'?[['New team','hash','team']]:[])]:
+  !useLocal?[['What needs my attention?','inbox','summary'],['Prepare my next meeting','calendar2','brief'],...(device==='desk'?[['New team','team','team']]:[])]:
   page==='inbox'&&item?.id==='ship'?[['Can we ship on Friday?','bolt','release'],['Draft a reply','reply','reply'],['Summarize this email','mail','thread']]:
   page==='inbox'&&item?[['Summarize this '+(item.channel?'thread':'email'),kindOf(item),'thread'],['Draft a reply','reply','reply'],item.channel?['Create a task','tasks','newTask']:['Find a meeting time','calendar2','schedule']]:
   page==='meetings'?[['Prepare me for this meeting','geniSpark','brief'],['Find a new time','clock','move'],['What should I ask?','calendar2','brief']]:

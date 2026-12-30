@@ -96,18 +96,22 @@ function SessionHeader({x,status}){
  const team=selectedTeam(s,x)
  const count=s.rooms?.filter(r=>r.members.includes(x.id)).length||0
  const agent=agentPane(x)
- const invite=agent&&device==='desk'&&!x.frozen&&!x.closed
+ const teamButton=agent&&device==='desk'&&(count>0||!x.frozen&&!x.closed&&!x.archived)
+ const teamLabel=team?'#'+team.name+' · Level '+team.levels[x.id]:count===1?'1 team':count?count+' teams':'New team'
  const task=s.tasks.find(t=>t.id===x.taskId&&taskGroup(s,t)===x)
  return <Top className="sessiontop">
   {!narrow&&!focus&&<Btn icon="sidebar" label={panel?'Hide session list':'Show session list'} onClick={()=>setPanel(!panel)}/>}
   <div className="grow headtitle"><strong className="ellipsis">{x.title}</strong>
-   <div className="meta">{agent&&count>0&&device==='desk'&&<button className="level-link" title="Team roles and levels" onClick={()=>show('agentLevels',{id:x.id})}><span className="ellipsis">{team?'#'+team.name+' · Level '+team.levels[x.id]:count===1?'1 team':count+' teams'}</span><I n="chevron" s={12}/></button>}<Host id={x.host}/><span>·</span>{accounts[x.account].name}{agent&&!narrow&&<span className="ellipsis agent-profile">· {s.profiles.find(p=>p.id===agent.profile&&p.host===x.host&&p.tool===agent.type)?.label||agent.profile}</span>}</div>
+   <div className="meta"><Host id={x.host}/><span>·</span>{accounts[x.account].name}{agent&&!narrow&&<span className="ellipsis agent-profile">· {s.profiles.find(p=>p.id===agent.profile&&p.host===x.host&&p.tool===agent.type)?.label||agent.profile}</span>}</div>
   </div>
   {!focus&&<>
    {!narrow&&task&&<span className="sessioninfo row"><Status value={x.closed?'stopped':status}/></span>}
    {narrow&&<MobileActions/>}
    {agent&&device==='desk'&&<Btn icon="folder" label="Project instructions" onClick={()=>show('rules',{id:x.id})}/>}
-   {invite&&!count&&<Btn icon="hash" kind="soft" label="New team" disabled={!canWrite(s,x.host,device)} onClick={()=>show('roomSetup',{lead:x.id})}>{!narrow&&"New team"}</Btn>}
+   {teamButton&&<Btn icon="team" kind="soft" className="session-teams" label={teamLabel} title={count?'Teams · '+teamLabel:teamLabel}
+    disabled={!count&&!canWrite(s,x.host,device)} onClick={()=>count?show('agentLevels',{id:x.id}):show('roomSetup',{lead:x.id})}>
+    <span className="ellipsis">{teamLabel}</span>{count>0&&<I n="chevron" s={13}/>}
+   </Btn>}
    <SessionTaskActions x={x} task={task}/>
   </>}
   <Btn icon={focus?'shrink':'expand'} label={focus?'Leave focus mode':'Focus terminal'} onClick={()=>setFocus(!focus)}/>

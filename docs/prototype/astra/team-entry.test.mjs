@@ -7,6 +7,8 @@ import {seed,agentPane,roomInFlight,mailboxAddress} from './model.js'
 import {commandForWork} from './delegation.js'
 import {teamRequest,teamDestination,teamWork,cleanGoal,proposeRoster,existingTeam,createTeam} from './team-entry.js'
 import {modelFor,modelPlan} from './team-models.js'
+import {closeForUpdate,resumeOffer} from './session-recovery.js'
+import {continueTeamRecipient,roomNeedsPickup,sampleRoomPickup} from './team-chat.js'
 import {saveRoom,deleteRoom,roomById,roomAsk,askPeer,roomReply,settleRooms,cancelRoom,memberProgress,nextRoom,reportWithout,reportWait,continueMember,releaseRoomDraft} from './team-chat.js'
 import {startVerifiedTeam,advanceGoal,goalTask} from './goals.js'
 
@@ -17,7 +19,105 @@ const example=(fixture='teamTogle')=>{
 }
 const sample='Create a team to build Togle with a design reviewer and two developers'
 const get=(s,id)=>s.sessions.find(x=>x.id===id)
+test('A waiting team request stays queued across Continue and only the original lead can collect it once',()=>{
+ const s=example('teamPickup'),r=roomById(s,'togle'),x=get(s,'lead'),ticket=r.pending.id
+ const source=resumeOffer(s,'desk',x).source
+ assert.ok(source)
+ assert.equal(continueTeamRecipient(s,'desk',r.id,ticket,'open',source),false)
+ assert.equal(continueTeamRecipient(s,'phone',r.id,ticket,x.id,source),false)
+ assert.equal(continueTeamRecipient(s,'desk',r.id,ticket,x.id,'stale'),false)
+ assert.equal(sampleRoomPickup(s,r.id,ticket,x.id),false)
+ assert.equal(r.posts.length,1)
+ assert.equal(r.posts[0].receipt,'queued')
+ assert.equal(continueTeamRecipient(s,'desk',r.id,ticket,x.id,source),true)
+ assert.equal(continueTeamRecipient(s,'desk',r.id,ticket,x.id,source),false)
+ for(const now of [1,8000,3600000])settleRooms(s,now)
+ assert.equal(nextRoom(s),Infinity)
+ assert.equal(r.posts[0].receipt,'queued')
+ assert.ok(roomNeedsPickup(s,r))
+ assert.equal(sampleRoomPickup(s,r.id,ticket,'open'),false)
+ assert.equal(sampleRoomPickup(s,r.id,'old',x.id),false)
+ assert.equal(sampleRoomPickup(s,r.id,ticket,x.id,3600001),true)
+ assert.equal(sampleRoomPickup(s,r.id,ticket,x.id,3600002),false)
+ assert.equal(r.posts[0].receipt,'received')
+ settleRooms(s,3600900)
+ assert.equal(r.pending,undefined)
+ assert.equal(r.posts.length,2)
+ assert.equal(r.posts[1].from,x.id)
+ assert.equal(x.channelMode,'pull')
+})
+test('Cancelling while a lead is stopped invalidates the old Continue action',()=>{
+ const s=example('teamPickup'),r=s.rooms[0],x=get(s,'lead'),ticket=r.pending.id
+ const source=resumeOffer(s,'desk',x).source
+ assert.ok(cancelRoom(s,'desk',r.id,ticket))
+ assert.equal(continueTeamRecipient(s,'desk',r.id,ticket,'lead',source),false)
+ assert.equal(sampleRoomPickup(s,r.id,ticket,'lead'),false)
+ assert.equal(x.closed,true)
+ assert.equal(r.posts[0].receipt,'withdrawn')
+})
+test('Continuing a teammate is bound to the original session and saving does not send a goal',()=>{
+ const s=example('teamStopped'),x=get(s,'open'),n=s.sessions.length,prior=structuredClone(s)
+ const topic='Build Togle. Market & Design leads, Togle Opensource implements the app.'
+ const proposal=proposeRoster(s,'desk',topic)
+ assert.equal(proposal.unresolved[0].stopped,x.id)
+ assert.deepEqual(proposal.members,['lead'])
+ const form={name:'Togle',topic,members:['lead','open'],roles:{lead:'Lead',open:'App engineer'},levels:{lead:0,open:1},reply:'lead'}
+ assert.equal(saveRoom(s,'desk',form,'t'),false)
+ assert.deepEqual(s,prior)
+ const source=resumeOffer(s,'desk',x).source
+ assert.ok(source)
+ const choice={...form,continueOnSave:{open:source}}
+ assert.equal(createTeam(s,'desk',choice,'t',null), 't')
+ assert.equal(s.sessions.length,n)
+ assert.ok(!get(s,'open').closed)
+ assert.equal(s.drafts['desk:open:root'],'Keep my notes for tomorrow.')
+ const team=roomById(s,'t')
+ assert.equal(s.drafts['desk:room:t:'+team.version+':message'],topic)
+ assert.equal(team.posts.length,0)
+ assert.equal(team.pending,undefined)
+ assert.equal(team.continueOnSave,undefined)
+})
+test('A stale Continue choice or failed save cannot start sessions, expose drafts or change the team',()=>{
+ const s=example('teamStopped'),x=get(s,'open')
+ const form={name:'Togle',members:['lead','open'],reply:'lead',continueOnSave:{open:resumeOffer(s,'desk',x).source}}
+ for(const edit of [
+  (d,f)=>{get(d,'open').project='other'},
+  (d,f)=>{get(d,'open').account='personal'},
+  (d,f)=>{agentPane(get(d,'open')).profile='another-profile'},
+  (d,f)=>{d.devices.pc.pairRevision=500},
+  (d,f)=>{get(d,'open').conversation='busy'},
+  (d,f)=>{get(d,'open').archived=true},
+  (d,f)=>{get(d,'open').closed=false;closeForUpdate(d,get(d,'open'))},
+  (d,f)=>{f.continueOnSave.open=''},
+  (d,f)=>{f.members=['lead']},
+  (d,f)=>{f.continueOnSave.lead='wrong'},
+  (d,f)=>{f.levels={open:-1}},
+ ]){
+  const d=structuredClone(s),f=structuredClone(form)
+  edit(d,f)
+  const before=structuredClone(d)
+  assert.equal(saveRoom(d,'desk',f,'t'),false)
+  assert.deepEqual(d,before)
+ }
+})
+test('A named stopped lead is not replaced with the first available worker',()=>{
+ const s=example('teamStopped')
+ const p=proposeRoster(s,'desk','Build Togle. Togle Opensource leads, Togle Stu implements the app.')
+ assert.equal(p.reply,'')
+ assert.equal(p.levels.stu,1)
+ assert.equal(p.unresolved[0].stopped,'open')
+})
 const inbox='Improve the Inbox experience, discuss it with Design Reviewer, implement it with Opensource and Stu, and test everything.'
+test('An explicit exclusion also covers a saved team’s default lead',()=>{
+ const s=example('teamInbox'),brief=inbox+' Never involve Market & Design.'
+ const choice=teamDestination(s,'desk',brief)
+ assert.equal(choice.run,false)
+ assert.equal(choice.target,undefined)
+ assert.equal(existingTeam(s,brief,s.rooms[0].name),null)
+ const p=proposeRoster(s,'desk',brief)
+ assert.ok(!p.members.includes('lead'))
+ assert.notEqual(p.reply,'lead')
+})
 test('Only a verified shared launch can group a fork and its parent in one terminal',()=>{
  const s=example('terminalFork'),parent=s.sessions[0],fork=s.forkHistory[0]
  assert.equal(fork.title,parent.title)

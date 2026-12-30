@@ -5,7 +5,7 @@ import {sampleAgents,readFeed,conflict} from './mcp.js'
 import {changeMembership,membership,reachesHost} from './access.js'
 import {newPlan,serviceReady} from './plans.js'
 import {validTaskQuote,taskTextLimit} from './task-chat.js'
-export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both'],['rooms','Teams','hash']]
+export const pages=[['today','Today','sun'],['tasks','Tasks','tasks'],['agents','Sessions','terminal'],['inbox','Inbox','inbox'],['meetings','Calendar','calendar2'],['devices','Devices','both'],['rooms','Teams','team']]
 // Sessions keep their keyboard shortcut and deep links, but live in the device tree.
 export function primaryPages(narrow){
  return pages.filter(([id])=>id!=='agents'&&(!narrow||id!=='devices'))

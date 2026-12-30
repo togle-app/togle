@@ -8,6 +8,7 @@ import {roomResult,localExport} from './release-report.js'
 import {agentPane,canWrite,roomInFlight,profilesFor,taskGroup,uid} from './model.js'
 import {agentReady,reviewLifetime,sessionById,sessionVisible,sessionStatus} from './session-state.js'
 import {openProject,sessionProjects} from './projects.js'
+import {reopenRecipient} from './session-recovery.js'
 
 export const roomMembers=6,roomText=3000
 const valid=(text,max=roomText)=>typeof text==='string'&&!!text.trim()&&[...text].length<=max&&
@@ -67,7 +68,19 @@ export function saveRoom(s,device,form,id=uid()){
    reply&&!members.includes(reply)||!Array.isArray(fresh)||fresh.some(a=>!members.includes(a.id)))return false
  if((s.rooms||[]).some(r=>r.id!==id&&r.name.toLowerCase()===name.trim().toLowerCase()))return false
  if((checkActive(s,current)||current?.pending?.jobs)&&(current.members.length!==members.length||current.members.some(k=>!members.includes(k))))return false
+ // The person's Continue choice belongs to this review only. Revalidate
+ // the original binding at Save and leave every session alone on failure.
+ const continuing=Object.entries(form.continueOnSave||{})
  const scratch={...s,sessions:[...s.sessions]}
+ if(continuing.length){
+  scratch.talkHold={...s.talkHold}
+  for(const [key,source] of continuing){
+   const i=scratch.sessions.findIndex(x=>x.id===key)
+   if(i<0||!members.includes(key)||!source)return false
+   scratch.sessions[i]=structuredClone(scratch.sessions[i])
+   if(!reopenRecipient(scratch,device,key,source))return false
+  }
+ }
  const folders=sessionProjects(s,device).folders.filter(p=>canWrite(s,p.host,device))
  for(const a of fresh){
   const p=folders.find(f=>f.key===a.project)
@@ -76,6 +89,7 @@ export function saveRoom(s,device,form,id=uid()){
  }
  const choices=roomChoices(scratch,device)
  const people=members.map(key=>choices.find(x=>x.id===key))
+ if(people.some(x=>x?.closed&&!current?.members.includes(x.id)))return false
  if(people.some(x=>!x||!canWrite(s,x.host,device)||!agentReady(scratch,x)||!supported(x)&&!current?.members.includes(x.id)||roles[x.id]?.trim()&&!field(roles[x.id],40)))return false
  const values=f=>Object.fromEntries(people.map(x=>[x.id,f(x)]))
  const stamps=values(stamp),labels=values(x=>roles[x.id]?.trim()||'Member')
@@ -146,6 +160,7 @@ export function saveRoom(s,device,form,id=uid()){
  Object.assign(r,{name:name.trim(),topic:topic.trim(),members:[...members],roles:labels,levels,prompts,fences,reply,preset,models,settings,
   stamps,names:values(roomName),revision:revision+1})
  s.sessions=scratch.sessions
+ if(continuing.length)s.talkHold=scratch.talkHold
  if(!current)(s.rooms??=[]).unshift(r)
  return r.id
 }
@@ -195,10 +210,33 @@ function queueTurn(s,r,data,now){
  r.pending={id:row.id,request:r.request,stage:'queued',due:now}
  deliver(s,r,row,now)
 }
-function deliver(s,r,row,now){
+// A saved team goal and an agent collecting it are separate events. Only
+// a receiving session can collect a manual request. This models that
+// event in the standalone preview without typing into a real terminal.
+export function roomNeedsPickup(s,r){
+ const p=r?.pending
+ if(p?.stage!=='queued'||roomProblem(s,'desk',r))return false
+ const x=sessionById(s,current(r,p.id)?.to)
+ return !!x&&agentReady(s,x)&&channelMode(x)==='pull'&&!busy(s,x,p.keepDraft)
+}
+export function sampleRoomPickup(s,id,ticket,recipient,now=Date.now()){
+ const r=roomById(s,id)
+ if(!ticket||r?.pending?.id!==ticket||!roomNeedsPickup(s,r))return false
+ const row=current(r,ticket)
+ if(row?.to!==recipient||row.request!==r.request||row.receipt!=='queued')return false
+ deliver(s,r,row,now,true)
+ return r.pending?.stage==='running'
+}
+export function continueTeamRecipient(s,device,id,ticket,recipient,source){
+ const r=roomById(s,id)
+ if(!source||device!=='desk'||r?.pending?.stage!=='queued'||r.pending.id!==ticket||
+   current(r,ticket)?.to!==recipient||roomProblem(s,device,r))return false
+ return reopenRecipient(s,device,recipient,source)
+}
+function deliver(s,r,row,now,checked=false){
  const target=sessionById(s,row.to)
  if(!target||!agentReady(s,target)){withdraw(r,'Agent unavailable. Check the session and ask again.');return}
- if(busy(s,target,r.pending.keepDraft)){r.pending.due=null;return}
+ if(busy(s,target,r.pending.keepDraft)||!checked&&channelMode(target)==='pull'){r.pending.due=null;return}
  if(row.assignment){
   if(row.assignment.team!==r.id){withdraw(r,'The team changed. Your request is saved.');return}
   row.mode=assignmentMode(s,row.assignment)
@@ -486,7 +524,7 @@ function advanceParts(s,r,now){
   if(job.state==='queued'){
    if(channelMode(x)!=='checking'&&!job.continued||busy(s,x))continue
    const part={...r,pending:{id:job.id,request:r.request,stage:'queued'}}
-   deliver(s,part,row,now)
+   deliver(s,part,row,now,job.continued)
    if(part.pending?.stage!=='running'){closePart(s,r,job,'Check access');continue}
    Object.assign(job,{state:'running',context:part.pending.context,mark:part.pending.mark,due:now+(job.advice?520:job.to==='open'?940:1480)})
   }
@@ -689,7 +727,7 @@ export function nextRoom(s){
   }
   if(r.pending?.stage==='queued'){
    const target=sessionById(s,current(r,r.pending.id)?.to)
-   if(target&&!busy(s,target,r.pending.keepDraft))return 0
+   if(target&&channelMode(target)!=='pull'&&!busy(s,target,r.pending.keepDraft))return 0
    return Infinity
   }
   return r.pending?.due??Infinity

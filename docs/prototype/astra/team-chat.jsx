@@ -9,10 +9,11 @@ import React,{useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {accounts,agentPane,canWrite,profilesFor,uid} from './model.js'
 import {assignmentMode,workLabel,agentLevel} from './delegation.js'
 import {mailProblem} from './terminal-talk.js'
-import {memberProgress,reportWait,reportWithout,continueMember} from './team-chat.js'
+import {memberProgress,reportWait,reportWithout,continueMember,roomNeedsPickup,sampleRoomPickup,continueTeamRecipient} from './team-chat.js'
 import {sessionProjects,sessionTitle} from './projects.js'
 import {Btn,Empty,Field,I,MobileActions,Modal,ToolMark,Top,useDesk} from './ui'
 import {agentReady,sessionById,sessionStatus} from './session-state.js'
+import {resumeOffer} from './session-recovery.js'
 import {hasPromptDraft,talkDraft,continueMessages} from './terminal-talk.js'
 import {checkActive,copyRoomDraft,releaseRoomDraft,mentionName,roomMention,cancelRoom,deleteRoom,pauseRoom,reviewRoomPost,roomAsk,roomAudience,roomById,roomChoices,roomMembers,roomName as name,roomProblem,roomTarget,roomText,roomWriter,saveRoom} from './team-chat.js'
 
@@ -21,6 +22,11 @@ const label=x=>(x.tabs?agentPane(x)?.type:x.tool)+(x.account?' · '+accounts[x.a
 const emptyRole='Member'
 const count=r=>r.members.length===1?'1 agent':r.members.length+' agents'
 const display=(r,x)=>r.roles[x.id]||emptyRole
+const teamBriefKey='desk:team-brief'
+const exampleFor=s=>s.teamExample?
+ s.sessions.some(x=>x.id==='open'&&x.title!=='Togle Open')?'Build Togle. Market & Design leads, Togle Opensource implements the app.':sampleBrief:
+ s.sessions.some(x=>x.title==='Storefront')&&s.sessions.some(x=>x.title==='Release checks')?
+ 'Ship the release. Have Storefront lead and ask Release checks to verify the build.':'Build a checkout page with a developer and a reviewer.'
 
 function NewAgent({add,cancel,preferred}){
  const {s,device}=useDesk()
@@ -56,8 +62,11 @@ export function RoomSetup({id,invite,inspect,lead,brief,run,target,account,draft
  if(invite)return <ChooseRoom invite={invite}/>
  const r=roomById(s,id)
  if(id&&!r)return <Modal title="Team unavailable" close={close}>Open the team list again.</Modal>
- return <RoomForm room={r} ordinary={plain} inspect={inspect} lead={lead} initial={brief} run={run} target={target} account={account}
-  draftKey={draftKey} onSaved={onSaved} close={close} open={key=>inspect?close():go('rooms',key)}/>
+ // A blank New team action can resume the draft from Teams. Never copy it
+ // into a different session, account, team settings or a request from Geni.
+ const resume=!r&&!lead&&!target&&!account&&!run&&!draftKey&&brief==null&&s.drafts[teamBriefKey]?.trim()
+ return <RoomForm room={r} ordinary={plain} inspect={inspect} lead={lead} initial={resume?s.drafts[teamBriefKey]:brief} run={run} target={target} account={account}
+  draftKey={resume?teamBriefKey:draftKey} onSaved={onSaved} close={close} open={key=>inspect?close():go('rooms',key)}/>
 }
 function ChooseRoom({invite}){
  const {s,close,go}=useDesk()
@@ -91,6 +100,7 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
  const [prompts,prompt]=useState(()=>Object.fromEntries(Object.entries(room?.prompts||{}).filter(([k,v])=>v!==rolePrompt(room,k))))
  const [brief,setBrief]=useState('')
  const [unresolved,resolve]=useState(first?.unresolved||[])
+ const [continueOnSave,planContinue]=useState({})
  const [unused,unmatched]=useState(first?.unused||[])
  const [error,warn]=useState(first?.unresolved?.length?'':first?.error||'')
  const [replacing,replace]=useState(null)
@@ -135,6 +145,10 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
  const find=k=>choices.find(x=>x.id===k)||fresh.find(x=>x.id===k)
  const remote=members.some(k=>find(k)?.host&&find(k).host!=='pc')
  const names=k=>find(k)?name(find(k)):room?.names[k]||'Unavailable'
+ const continuing=members.filter(k=>continueOnSave[k])
+ const changedSession=members.find(k=>continueOnSave[k]?
+  resumeOffer(s,device,find(k))?.source!==continueOnSave[k]:
+  find(k)?.closed&&!room?.members.includes(k))
  const changed=!!room&&(members.length!==room.members.length||members.some(k=>!room.members.includes(k)))
  const stale=(room?.revision||0)!==revision
  const duplicate=s.rooms.some(r=>r.id!==id&&r.name.toLowerCase()===title.trim().toLowerCase())
@@ -151,6 +165,7 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
  const held=(s.talkLog||[]).filter(q=>['queued','offline'].includes(q.state)&&blocked(q.assignment)).length+
    (room?.pending?.stage==='queued'&&blocked(room.posts.find(p=>p.id===room.pending.id)?.assignment)?1:0)
  function draft(text){
+  planContinue({})
   omit([]);allow([])
   if(!room&&!text.trim()){
    warn('');generated(false);missingRoles([]);create([]);resolve([]);unmatched([])
@@ -182,14 +197,29 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
  const owner=find(responder)
  const notFound=unused.filter(n=>!members.some(k=>names(k).toLowerCase().includes(n.toLowerCase())))
  const outside=room?[]:otherFolders(members.map(find),owner)
- const valid=!pending&&!unresolved.length&&!staleSuggestions&&editing&&(!error||room)&&topic.length<=500&&!invalid&&
+ const valid=!pending&&!unresolved.length&&!changedSession&&!staleSuggestions&&editing&&(!error||room)&&topic.length<=500&&!invalid&&
   outside.every(o=>allowed.includes(o.key))&&(!start||topic.trim()&&responder&&!missing.length)&&
   !!modelPlan(spec,find)&&!full&&roomWriter(s,device)&&!stale&&!duplicate&&title.trim()&&!title.trim().startsWith('#')&&members.every(k=>find(k)&&canWrite(s,find(k).host,device))
  function drop(k){
   edit();missingRoles([])
+  planContinue(Object.fromEntries(Object.entries(continueOnSave).filter(([id])=>id!==k)))
   pick(members.filter(x=>x!==k))
   if(reply===k)setReply('')
   create(fresh.filter(x=>x.id!==k))
+ }
+ function offerFor(x){
+  const offer=resumeOffer(s,device,x)
+  if(!offer||offer.problem)return offer
+  const problem=mailProblem(s,x)
+  return problem?{problem}:offer
+ }
+ function addExisting(x,offer,item){
+  if(x.closed){
+   if(!offer?.source)return
+   planContinue({...continueOnSave,[x.id]:offer.source})
+  }
+  if(item){chooseMatch(item,x);return}
+  edit();missingRoles([]);pick([...members,x.id]);search('')
  }
  function chooseMatch(item,x,what){
   edit()
@@ -209,7 +239,7 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
  }
  function save(existing){
   if(!existing&&!valid)return
-  const form={...spec,fresh,revision,omitted}
+  const form={...spec,fresh,revision,omitted,continueOnSave}
   const ok=change(d=>{
    if(draftKey&&d.drafts[draftKey]!==source)return false
    const saved=existing?roomAsk(d,device,existing.id,existing.version,existing.reply,cleanGoal(topic),Date.now(),id+'-reuse'):
@@ -263,7 +293,7 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
   <div className="rows room-form room-settings">
    {!room&&<div className="team-brief">
     <div className="row wrap"><label className="grow" htmlFor="team-intent">What should this team do?</label>
-     {!topic&& !manual&&!lead&&<button className="team-example" onClick={()=>type(s.teamExample?sampleBrief:'Ship the release. Have Storefront lead and ask Release checks to verify the build.')}>Use an example</button>}
+     {!topic&& !manual&&!lead&&<button className="team-example" onClick={()=>type(exampleFor(s))}>Use an example</button>}
     </div>
     <textarea id="team-intent" rows={editing?2:3} data-start value={topic} onChange={e=>type(e.target.value,e.nativeEvent.isComposing||Math.abs(e.target.value.length-topic.length)===1)}
      placeholder={lead?'Review my changes with a second agent…':'Build a checkout page with a designer and two developers…'}/>
@@ -305,9 +335,15 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
       onChange={e=>allow(e.target.checked?[...allowed,key]:allowed.filter(a=>a!==key))}/> Use {folder} {topic.trim()?'for this goal':'in this team'}</label>
      {!x.folder&&<Btn kind="text" onClick={()=>{replace({replaceId:x.id});newAgent(true)}}>New agent in {workplace(owner)}</Btn>}</div>
    </div>)}
-   {unresolved.map(item=><div className="team-match rows" key={item.key}>
+   {unresolved.map(item=>{
+    const stopped=item.stopped&&find(item.stopped),offer=stopped&&offerFor(stopped)
+    return <div className="team-match rows" key={item.key}>
     <div className="row wrap"><b>{item.name}</b><small className="grow">{item.reason}</small>
      <Btn kind="text" onClick={()=>chooseMatch(item,null)}>Leave out</Btn></div>
+    {stopped&&<div className="row wrap"><small className="grow">{name(stopped)} · {label(stopped)} · {stopped.project} · {s.devices[stopped.host].name}</small>
+     {offer?.source&&<Btn kind="outline" disabled={members.length>=roomMembers||members.includes(stopped.id)}
+      onClick={()=>addExisting(stopped,offer,item)}>Continue on save</Btn>}
+     {offer?.problem&&<small>{offer.problem}</small>}</div>}
     <div className="row wrap"><select style={{minWidth:0,flex:1}} disabled={members.length>=roomMembers} aria-label={'Choose a session for '+item.name} value="" onChange={e=>{
      const x=find(e.target.value)
      if(x&&!members.includes(x.id))chooseMatch(item,x)
@@ -316,8 +352,10 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
       <option key={x.id} value={x.id}>{name(x)} · {label(x)} · {x.project} · {s.devices[x.host]?.name}</option>)}
     </select>
     <Btn kind="text" disabled={members.length>=roomMembers} onClick={()=>{replace(item);newAgent(true)}}>New agent</Btn></div>
-   </div>)}
+   </div>})}
    {missing.length>0&&<p className="warning">No matching session for {missing.join(', ')}. Add an agent or keep the smaller team.</p>}
+   {changedSession?<p role="alert">{names(changedSession)} changed. Remove this session and choose it again.</p>:
+    !!continuing.length&&<small role="status">Will continue when saved · {continuing.map(names).join(', ')}. Private drafts stay in their original sessions.</small>}
    {!!members.length&&<>
     <TeamRoster locked={locked} spec={spec} find={find} remove={drop} update={update} inspect={inspect}/>
     <small>Open an agent to edit its model, effort or instructions. Level 0 is highest. Assign work to larger numbers. Peers can discuss.</small>
@@ -330,10 +368,16 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
    </>}
    {!locked&&members.length<roomMembers&&<details className="rc-add" open={!suggested||!!invite||!members.length}><summary>Add an existing agent</summary><div className="rc-choices">
     <div className="row"><I n="search" s={15}/><input aria-label="Find an agent" placeholder="Invite an existing agent…" value={filter} onChange={e=>search(e.target.value)}/></div>
-    <div className="scroller">{options.map(x=><button key={x.id} className="row" aria-label={'Invite '+name(x)}
-      onClick={()=>{edit();missingRoles([]);pick([...members,x.id]);search('')}} disabled={!agentReady(s,x)||!canWrite(s,x.host,device)||!!mailProblem(s,x)}>
-      {mark(x)}<span className="grow ellipsis">{name(x)}</span><small className="ellipsis">{mailProblem(s,x)||label(x)+' · '+x.project+' · '+s.devices[x.host]?.name+(!s.live[x.host]?' · Offline':'')}</small><I n="plus" s={15}/>
-    </button>)}
+    <div className="scroller">{options.map(x=>{
+     const offer=offerFor(x),detail=label(x)+' · '+x.project+' · '+s.devices[x.host]?.name
+     const problem=offer?.problem||mailProblem(s,x)||(!s.live[x.host]?'Offline':'')
+     return <button key={x.id} aria-label={(offer?.source?'Continue on save and invite ':'Invite ')+name(x)}
+      aria-description={problem?detail+' · '+problem:detail}
+      onClick={()=>addExisting(x,offer)} disabled={!agentReady(s,x)||!canWrite(s,x.host,device)||!!problem||x.closed&&!offer?.source}>
+      {mark(x)}<span className="agent-title">{name(x)}</span><small>{detail}{problem&&' · '+problem}</small>
+      {offer?.source?<b>Continue on save</b>:<I n="plus" s={15}/>}
+     </button>
+    })}
     {!options.length&&<small>{filter?'No matching sessions.':'No other available agents.'}</small>}</div>
    </div></details>}
 
@@ -348,16 +392,46 @@ function RoomForm({room,invite,close,open,inspect,lead,ordinary=false,initial=''
   </div>
  </Modal>
 }
+function FirstTeam({manage,create}){
+ const {s,device,change}=useDesk()
+ const draft=s.drafts[teamBriefKey]||''
+ const edit=text=>change(d=>{if(text)d.drafts[teamBriefKey]=text;else delete d.drafts[teamBriefKey]})
+ const long=draft.length>500
+ return <section className="team-first grow">
+  <header className="row"><h2 className="grow">Teams</h2><MobileActions sessions/></header>
+  <div className="rc-empty grow scroller">
+   {manage?<div className="team-start">
+    <span className="team-mark"><I n="team" s={28}/></span>
+    <h2><label htmlFor="team-start-brief">What should your team do?</label></h2>
+    <p>Describe the work. Togle will suggest a lead and teammates. You can change who does what before anyone starts.</p>
+    <div className="team-start-input">
+     <textarea id="team-start-brief" value={draft} rows={3} placeholder="Have one agent build the checkout page and another review it…"
+      aria-invalid={long} onChange={e=>edit(e.target.value)} onKeyDown={e=>{
+       if(!e.nativeEvent.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&!long){e.preventDefault();create()}
+      }}/>
+     <div className="row wrap">
+      {long?<small role="alert">Shorten the description · {draft.length} / 500</small>:
+       !draft?<button className="team-example" onClick={()=>edit(exampleFor(s))}>Use an example</button>:
+       <small>Nothing sent</small>}
+      <span className="grow"/>
+      <Btn kind="primary" disabled={long} onClick={create}>{draft.trim()?'Review team':'New team'}<I n="arrowRight" s={15}/></Btn>
+     </div>
+    </div>
+   </div>:<Empty icon="team" title="No teams yet" text={device==='desk'?'Connect to your computer to create a team.':'Create a team on your computer. Its conversation will appear here.'}/>}
+  </div>
+ </section>
+}
 export function Teams(){
  const {s,device,v,show,select,narrow}=useDesk()
  const list=s.rooms||[]
  const r=roomById(s,v.roomId)||list[0]
  const create=()=>show('roomSetup')
  const manage=device==='desk'&&roomWriter(s,device)
+ if(!r)return <div className="rc-page"><FirstTeam manage={manage} create={create}/></div>
  return <div className="rc-page">
-  {(!narrow||!v.detail||!r)&&<aside className="rc-list" aria-label="Team list">
+  {(!narrow||!v.detail)&&<aside className="rc-list" aria-label="Team list">
    <header className="row"><h2 className="grow">Teams</h2>
-    {device==='desk'&&<Btn label="New team" icon="plus" kind="outline" disabled={!manage} onClick={create}/>}
+    {device==='desk'&&<Btn label="New team" icon="plus" kind="outline" disabled={!manage} onClick={create}><span>New team</span></Btn>}
     <MobileActions sessions/>
    </header>
    <div className="scroller grow">
@@ -371,14 +445,10 @@ export function Teams(){
        x.pending.jobs.filter(j=>j.state==='done').length+' of '+x.pending.jobs.length+' replies':last?(last.from?x.names[last.from]:'You')+' · '+last.text:x.topic||'No messages yet'}</span>
      </button>
     })}
-    {!r&&narrow&&<p>{manage?'Create a team to get started.':'Create a team on your computer.'}</p>}
    </div>
    <small className="row"><I n="monitor" s={15}/>{s.devices.pc.name}</small>
   </aside>}
-  {r?(!narrow||v.detail)&&<RoomChat room={r} key={r.id+':'+r.audience}/>:
-   !narrow&&<div className="grow rc-empty"><Empty icon="hash" title="A shared space for your agents" text="Keep a conversation together, invite existing sessions or create an agent here.">
-    {manage&&<Btn kind="primary" icon="plus" onClick={create}>Create a team</Btn>}
-   </Empty></div>}
+  {(!narrow||v.detail)&&<RoomChat room={r} key={r.id+':'+r.audience}/>}
  </div>
 }
 
@@ -502,6 +572,12 @@ function RoomChat({room}){
  const pending=room.pending,waiting=pending?.stage==='review'
  const request=room.posts.find(p=>p.id===pending?.id)
  const working=request&&members.find(x=>x.id===request.to)
+ const stopped=pending?.stage==='queued'&&working?.closed&&resumeOffer(s,device,working)
+ const waitingCheck=roomNeedsPickup(s,room)
+ function resume(){
+  if(!change(d=>continueTeamRecipient(d,device,room.id,pending.id,working.id,stopped.source)))
+   notify('Open the original session to check what changed. Your question is saved.')
+ }
  const reportDelay=reportWait(s,room,device)
  const draftOnly=working&&!pending?.keepDraft&&talkDraft(s,working)
  const here=draftOnly&&hasPromptDraft(s,working,device)
@@ -652,7 +728,12 @@ function RoomChat({room}){
       {writable&&<Btn kind="text" onClick={()=>change(d=>cancelRoom(d,device,room.id,pending.id))}>Stop handoffs</Btn>}
      </div>:
      working?<div className="row room-activity" role="status">{mark(working)}
-      {pending.stage==='queued'&&s.talkHold?.[working.id]?<><span className="grow">{name(working)} has paused messages. Your question is saved.</span>
+      {stopped?<><span className="grow">{name(working)} stopped. Your request is saved. {stopped.problem}</span>
+       {stopped.source&&writable?<Btn kind="soft" onClick={resume}>Continue {name(working)}</Btn>:<Btn kind="soft" onClick={openLead}>Open session</Btn>}</>:
+       waitingCheck?<><span className="grow">Waiting for {name(working)} to check messages. Your request is saved.</span>
+        <Btn kind="soft" onClick={openLead}>Open session</Btn>
+        {device==='desk'&&<Btn kind="text" onClick={()=>change(d=>sampleRoomPickup(d,room.id,pending.id,working.id))}>Simulate agent check</Btn>}</>:
+       pending.stage==='queued'&&s.talkHold?.[working.id]?<><span className="grow">{name(working)} has paused messages. Your question is saved.</span>
        <Btn kind="soft" onClick={()=>change(d=>continueMessages(d,device,working.id))}>Continue messages</Btn></>:
        pending.stage==='queued'&&['waiting','paused'].includes(sessionStatus(s,device,working))?<><span className="grow">{name(working)} needs your attention.</span>
        <Btn kind="soft" onClick={()=>go('agents',working.id,{terminalOnly:true,host:'all'})}>Open session</Btn></>:
