@@ -912,17 +912,28 @@ impl Turns {
         }
     }
 
-    fn handle_turn_data(&mut self, bytes: &[u8], input: &PtyInput) {
+    /// An empty screen for the next drawing. It knows all that the program has
+    /// set so far, because a drawing does not repeat it.
+    fn blank(&self, main: &Terminal) -> Result<Terminal> {
+        let (cols, rows) = self.pty_size;
+        let fills = |terminal: &Terminal| terminal.full_screen().unwrap_or(false);
+        if self.pty_size == self.main_size && fills(main) && fills(&self.raw) {
+            // This one becomes the main screen. Keep what is below the program.
+            let mut blank = main.blank_screen()?;
+            blank.take_settings(&self.raw)?;
+            return Ok(blank);
+        }
+        self.raw.blank_spare(cols, rows)
+    }
+
+    fn handle_turn_data(&mut self, bytes: &[u8], ctx: &mut TurnContext<'_>) {
         self.last_output = Instant::now();
         self.has_output = true;
         self.log.extend_from_slice(bytes);
-        self.raw.write(bytes);
-        let replies = self.raw.take_replies();
-        if !replies.is_empty() {
-            let _ = input.try_send(replies);
-        }
 
         let mut all = std::mem::take(&mut self.pend);
+        // The raw terminal has the start of an unfinished command already.
+        let mut told = all.len();
         all.extend_from_slice(bytes);
         let (mut i, mut from) = (0usize, 0usize);
         while i < all.len() {
@@ -956,7 +967,13 @@ impl Turns {
                     self.give(&all[from..i]);
                 }
                 from = i;
-                if let Ok(spare) = self.engine.spare_terminal(self.pty_size.0, self.pty_size.1) {
+                if told < i {
+                    self.raw.write(&all[told..i]);
+                    told = i;
+                }
+                let (cols, rows) = self.pty_size;
+                let blank = self.blank(ctx.main);
+                if let Ok(spare) = blank.or_else(|_| self.engine.spare_terminal(cols, rows)) {
                     self.spare = Some(spare);
                     self.to = To::Spare;
                     self.begun = true;
@@ -973,12 +990,17 @@ impl Turns {
         if i > from {
             self.give(&all[from..i]);
         }
+        self.raw.write(&all[told..]);
+        let replies = self.raw.take_replies();
+        if !replies.is_empty() {
+            let _ = ctx.input.try_send(replies);
+        }
         self.pend = all[i..].to_vec();
     }
 
     fn answer_non_data(&mut self, request: Render, ctx: &mut TurnContext<'_>) {
         match request {
-            Render::Data(bytes) => self.handle_turn_data(&bytes, ctx.input),
+            Render::Data(bytes) => self.handle_turn_data(&bytes, ctx),
             Render::Resize(cols, rows) => {
                 // Keep the PTY owned by the active turn; apply on return in back().
                 self.main_size = (cols, rows);
@@ -1350,6 +1372,7 @@ impl Turns {
         // The start of a command whose end is still on its way.
         let tail = self.pend.clone();
         if old.as_ref() == Some(&now_frame) {
+            let _ = ctx.main.take_settings(&self.raw);
             ctx.main.write(&tail);
             return;
         }
@@ -1395,6 +1418,7 @@ impl Turns {
             }
             seq.extend_from_slice(b"\x1b[?2026l");
             ctx.main.write(&seq);
+            let _ = ctx.main.take_settings(&self.raw);
         }
 
         ctx.main.write(&tail);
@@ -2011,6 +2035,65 @@ while True:
         }
         let _ = process.stop();
         Ok(())
+    }
+
+    /// What the program told its terminal once, before anyone else looked. Later
+    /// drawings do not repeat it.
+    #[cfg(unix)]
+    fn keeps_its_settings(once: &str, own_screen: bool) -> Result<()> {
+        if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+            return Ok(());
+        }
+        let script = REDRAWS
+            .replace("AFTER", r#"say(f"\x1b[3;1Hdrawn {draws} times")"#)
+            .replace("SKIPS", "0")
+            .replace("draw()\nwhile", &format!("say(\"{once}\")\ndraw()\nwhile"));
+        let timings = TurnTimings {
+            silent: Duration::from_millis(80),
+            untyped: Duration::from_millis(80),
+        };
+        let mut process = spawn_python(&script, timings)?;
+        process.resize(190, 45)?;
+        let reader = process.screen_read().expect("a reader");
+        let view = |size| -> Result<ScreenView> {
+            let screen = reader.viewer_for(size, None, 0, true)?;
+            Ok(screen.view.expect("a view"))
+        };
+        let start = Instant::now();
+        while !frame_text(&process).contains("HDR 190x45") {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first screen");
+            thread::sleep(Duration::from_millis(15));
+        }
+        let before = view(None)?;
+        assert!(before.pastes, "the program asked for whole pastes");
+        assert_eq!(before.wheel == Wheel::Mouse, own_screen);
+        process.set_other_sizes(vec![(46, 28)]);
+        assert!(phone_draws(&process, Duration::from_secs(5))?);
+        let start = Instant::now();
+        while process.turn_stats()?.main_touched == 0 {
+            assert!(start.elapsed() < Duration::from_secs(5), "never touched");
+            thread::sleep(Duration::from_millis(15));
+        }
+        let after = view(None)?;
+        assert_eq!(after.wheel, before.wheel, "who takes the wheel on the PC");
+        assert!(after.pastes, "a paste on the PC");
+        let phone = process.device_drawing((46, 28))?.expect("a drawing");
+        assert!(phone.live_view.pastes, "a paste on the phone");
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_full_screen_program_keeps_the_wheel_and_whole_pastes() -> Result<()> {
+        keeps_its_settings(r"\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h", true)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_with_lines_above_keeps_whole_pastes() -> Result<()> {
+        let lines = r"\r\nearlier".repeat(90);
+        keeps_its_settings(&format!(r"\x1b[?2004h{lines}"), false)
     }
 
     #[cfg(unix)]

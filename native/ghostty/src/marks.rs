@@ -7,6 +7,11 @@ use togle_session::{CellStyle, ScreenView, TerminalLink, TerminalMarks, Wheel};
 
 const DATA_ACTIVE_SCREEN: c_int = 6;
 const DATA_MOUSE_TRACKING: c_int = 11;
+/// Arrow keys, the cursor, the mouse in its three amounts and three spellings,
+/// the focus, the wheel as arrow keys, and whole pastes.
+const SETTINGS: [u16; 13] = [
+    1, 25, 66, 1000, 1002, 1003, 1004, 1005, 1006, 1007, 1015, 1016, 2004,
+];
 const DATA_MODE: c_int = 37;
 const ALTERNATE_SCREEN: c_int = 1;
 const CURSOR_KEYS: u16 = 1;
@@ -71,6 +76,20 @@ impl Terminal {
         let get = self.api.ghostty_terminal_get;
         check(unsafe { get(self.terminal.0, DATA_MODE, (&raw mut mode).cast()) })?;
         Ok(mode.value)
+    }
+
+    /// Takes over what a program can set for its keys, its mouse and its pastes.
+    /// The words on the screen and the lines above it stay.
+    pub fn take_settings(&mut self, from: &Self) -> Result<()> {
+        // Switching one kind of mouse off also ends the others. So that goes first.
+        for (on, end) in [(false, 'l'), (true, 'h')] {
+            for mode in SETTINGS {
+                if from.mode(mode)? == on && self.mode(mode)? != on {
+                    self.write(format!("\x1b[?{mode}{end}").as_bytes());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The program draws on the alternate screen, which has no history.
