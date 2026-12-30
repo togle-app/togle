@@ -797,6 +797,7 @@ impl Screen {
         rests
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn grid(
         &mut self,
         ui: &mut Ui,
@@ -881,7 +882,6 @@ impl Screen {
             })
             .inner
         };
-        drop(grid);
         drop(shown);
         if let Some(link) = link {
             if look.away && answers_there(&link) {
@@ -1659,6 +1659,7 @@ fn answers_there(link: &str) -> bool {
 }
 
 /// Stands over the last rows of a screen that looks back.
+#[cfg(windows)]
 pub(crate) fn latest(ui: &mut Ui, pane: Rect, id: Id) -> bool {
     latest_above(ui, pane, id, 0.)
 }

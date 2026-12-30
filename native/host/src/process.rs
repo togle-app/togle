@@ -222,6 +222,7 @@ impl ScreenRead {
         Arc::ptr_eq(&self.transcript, &line.transcript)
     }
 
+    #[cfg(all(test, unix))]
     pub(crate) fn viewer(
         &self,
         revision: Option<u64>,
@@ -1960,7 +1961,7 @@ impl Line {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn device_drawing(
         &self,
         size: (u16, u16),
@@ -1971,12 +1972,12 @@ impl Line {
             .device_drawing(size)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn turn_stats(&self) -> Result<crate::renderer::turns::TurnStats> {
         self.renderer.as_ref().context("No renderer")?.turn_stats()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn spawn_for_turn_test(
         id: u64,
         program: PathBuf,

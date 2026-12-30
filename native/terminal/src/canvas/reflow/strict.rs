@@ -144,9 +144,7 @@ struct PaintKey {
 fn paint_key(c: &TCell, default_bg: Rgb) -> PaintKey {
     let inverse = c.cell.style.has(CellStyle::INVERSE);
     let bg_source = c.cell.style.background;
-    let bg_rgb = if bg_source != ColorSource::Default {
-        c.cell.background
-    } else if c.cell.background != default_bg {
+    let bg_rgb = if bg_source != ColorSource::Default || c.cell.background != default_bg {
         c.cell.background
     } else {
         Rgb(0, 0, 0)
@@ -920,12 +918,9 @@ fn table(block: &[Vec<TCell>], width: usize, bg: Rgb) -> Option<Vec<Vec<TCell>>>
         })
         .collect();
     while size.iter().sum::<usize>() + frame_w > width {
-        let Some(idx) = (0..cols.len())
+        let idx = (0..cols.len())
             .filter(|&i| size[i] > least[i])
-            .max_by_key(|&i| size[i])
-        else {
-            return None;
-        };
+            .max_by_key(|&i| size[i])?;
         size[idx] -= 1;
     }
     let mut out = Vec::new();
@@ -1074,7 +1069,7 @@ fn boxes(
                 let mut i = 0;
                 while i < block.len() {
                     if flat(&block[i]) {
-                        let mid = if r2 <= block[i].len() && l + 1 <= r2 {
+                        let mid = if r2 <= block[i].len() && l < r2 {
                             &block[i][l + 1..r2]
                         } else if l + 1 < block[i].len() {
                             &block[i][l + 1..]

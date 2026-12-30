@@ -93,16 +93,6 @@ impl Content {
         }
     }
 
-    /// The cursor shows wherever it is.
-    fn hold(&mut self, cell: usize) {
-        self.end = self.end.max(cell + 1);
-        let cell = cell as u16;
-        let next = self.words.partition_point(|word| word.1 <= cell);
-        if self.words.get(next).is_none_or(|word| word.0 > cell) {
-            self.words.insert(next, (cell, cell + 1));
-        }
-    }
-
     /// The cell that each row begins with, in a view of this width.
     fn starts(&self, columns: usize) -> impl Iterator<Item = usize> {
         let columns = columns.max(1);
@@ -253,42 +243,6 @@ impl Reflow {
             cursor,
         };
         Self::fit_marked(&frame, &TerminalMarks::default(), columns)
-    }
-
-    /// Reflow either a whole screen or just the line being edited.
-    pub(super) fn fit_lines<'a>(
-        lines: impl Iterator<Item = &'a [Cell]>,
-        background: Rgb,
-        cursor: Option<(u16, u16)>,
-        columns: usize,
-    ) -> Self {
-        let columns = columns.max(1);
-        let mut view = Self::empty(background);
-        let mut used = 1;
-        for (y, line) in lines.enumerate() {
-            let mut content = Content::of(line, background);
-            let cursor = cursor.filter(|(_, row)| usize::from(*row) == y);
-            let cursor = cursor.map(|(x, _)| usize::from(x));
-            if let Some(x) = cursor {
-                content.hold(x);
-            }
-            for part in content.parts(columns) {
-                if let Some(x) = cursor.and_then(|x| x.checked_sub(part.start)) {
-                    view.frame.cursor = Some((x as u16, view.parts.len() as u16));
-                }
-                let cells = part.cells(line, columns, background);
-                view.frame.rows.push(cells);
-                view.parts.push(part);
-                view.source_rows.push(y as u16);
-            }
-            if content.end != 0 {
-                used = view.parts.len();
-            }
-        }
-        view.frame.rows.truncate(used);
-        view.parts.truncate(used);
-        view.source_rows.truncate(used);
-        view
     }
 
     /// Remaps wrapped rows and link spans from the source grid onto this reflowed grid.

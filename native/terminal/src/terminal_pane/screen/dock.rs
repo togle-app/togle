@@ -140,16 +140,11 @@ pub(super) fn detect(frame: &Frame) -> Option<usize> {
     }
 
     // Pattern 2: Hermes single status rule directly above the prompt row.
-    for above in (last.saturating_sub(6)..last).rev() {
-        if is_hermes_status_rule(&frame.rows[above])
+    (last.saturating_sub(6)..last).rev().find(|&above| {
+        is_hermes_status_rule(&frame.rows[above])
             && is_prompt_row(&frame.rows[above + 1])
             && fits_guard(above)
-        {
-            return Some(above);
-        }
-    }
-
-    None
+    })
 }
 
 impl Dock {
@@ -200,6 +195,7 @@ impl Dock {
         self.marks = TerminalMarks::default();
     }
 
+    #[cfg(test)]
     pub(super) fn height(&self) -> usize {
         self.rows.len()
     }

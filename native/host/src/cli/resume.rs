@@ -448,12 +448,9 @@ fn resolve_codex_locks(
         }
         if is_guardian_review(meta) {
             workers.insert((*id).clone());
-        } else if let Some(parent) =
-            meta["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str()
-        {
-            parents.insert((*id).as_str(), parent);
         } else {
-            return None;
+            let parent = meta["source"]["subagent"]["thread_spawn"]["parent_thread_id"].as_str()?;
+            parents.insert((*id).as_str(), parent);
         }
     }
     loop {

@@ -660,12 +660,9 @@ impl Turns {
             .retain(|sz, _| self.other_sizes.contains(sz));
     }
 
+    #[cfg(all(test, unix))]
     pub(crate) fn device_drawing(&self, size: (u16, u16)) -> Option<DeviceDrawing> {
         self.drawings.get(&size).cloned()
-    }
-
-    pub(crate) fn main_size(&self) -> (u16, u16) {
-        self.main_size
     }
 
     /// Serves a non-main viewer's own live drawing or paginated tall scrollback
@@ -687,7 +684,7 @@ impl Turns {
             return None;
         }
         let drawing = self.drawings.get(&sz)?;
-        let page_h = usize::from(drawing.size.1).min(500).max(1);
+        let page_h = usize::from(drawing.size.1).clamp(1, 500);
         let total = drawing.tall.rows.len();
         let max_back = total.saturating_sub(page_h) as u64;
 
@@ -914,11 +911,11 @@ impl Turns {
                 let mut ti = self.turn_input.lock().unwrap();
                 ti.hurry = true;
             }
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             Render::DeviceDrawing(size, reply) => {
                 let _ = reply.send(self.device_drawing(size));
             }
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             Render::TurnStats(reply) => {
                 let mut stats = self.stats;
                 stats.switching = self.turn_input.lock().unwrap().is_switching();
@@ -1062,12 +1059,10 @@ impl Turns {
             }
             if let Some(spare) = self.spare.as_mut()
                 && let Ok(now) = read_tall(spare)
+                && (now.filled * 2 >= need.min(usize::from(size.1))
+                    || started.elapsed() > Duration::from_millis(DRAW_MIN_FILL_MS))
             {
-                if now.filled * 2 >= need.min(usize::from(size.1))
-                    || started.elapsed() > Duration::from_millis(DRAW_MIN_FILL_MS)
-                {
-                    return Some(now);
-                }
+                return Some(now);
             }
         }
         if self.begun
@@ -2308,7 +2303,14 @@ time.sleep(10)
         let home = std::env::var("HOME")?;
         let grok = std::fs::canonicalize(format!("{home}/.grok/bin/grok"))?;
         let bin = std::path::PathBuf::from(format!("{home}/.local/bin"));
-        let agents: Vec<(&str, std::path::PathBuf, Vec<String>, Vec<(&str, String)>)> = vec![
+        /// Its name, program, arguments and environment.
+        type Agent = (
+            &'static str,
+            std::path::PathBuf,
+            Vec<String>,
+            Vec<(&'static str, String)>,
+        );
+        let agents: Vec<Agent> = vec![
             (
                 "claude",
                 bin.join("claude"),

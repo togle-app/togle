@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use togle_native_ghostty::Terminal;
 use togle_session::{Frame, PackedFrame, Screen, ScreenView};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use turns::DeviceDrawing;
 pub(crate) use turns::{DeferError, HeldNotify, PtyResize, TurnInput, TurnTimings};
 
@@ -72,9 +72,9 @@ pub(crate) enum Render {
     Resize(u16, u16),
     OtherSizes(Vec<(u16, u16)>),
     Hurry,
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     DeviceDrawing((u16, u16), SyncSender<Option<DeviceDrawing>>),
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     TurnStats(SyncSender<turns::TurnStats>),
     Snapshot(
         Option<u64>,
@@ -427,10 +427,12 @@ impl Gate {
 pub struct Renderer(SyncSender<Render>);
 
 impl Renderer {
+    #[cfg(test)]
     pub fn start(library: PathBuf, input: SyncSender<Vec<u8>>) -> Result<Self> {
         Self::start_with_notify(library, input, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn start_with_notify(
         library: PathBuf,
         input: SyncSender<Vec<u8>>,
@@ -581,11 +583,11 @@ impl Renderer {
                         turns.set_other_sizes(sizes);
                     }
                     Render::Hurry => {}
-                    #[cfg(test)]
+                    #[cfg(all(test, unix))]
                     Render::DeviceDrawing(size, reply) => {
                         let _ = reply.send(turns.device_drawing(size));
                     }
-                    #[cfg(test)]
+                    #[cfg(all(test, unix))]
                     Render::TurnStats(reply) => {
                         let _ = reply.send(turns.stats);
                     }
@@ -718,9 +720,11 @@ impl Renderer {
                     Render::Printed(reply) => {
                         let _ = reply.send(Ok(Printed::default()));
                     }
+                    #[cfg(unix)]
                     Render::DeviceDrawing(_, reply) => {
                         let _ = reply.send(None);
                     }
+                    #[cfg(unix)]
                     Render::TurnStats(reply) => {
                         let _ = reply.send(turns::TurnStats::default());
                     }
@@ -753,9 +757,11 @@ impl Renderer {
                             view: None,
                         })));
                     }
+                    #[cfg(unix)]
                     Render::DeviceDrawing(_, reply) => {
                         let _ = reply.send(None);
                     }
+                    #[cfg(unix)]
                     Render::TurnStats(reply) => {
                         let _ = reply.send(turns::TurnStats::default());
                     }
@@ -788,9 +794,11 @@ impl Renderer {
                             view: None,
                         })));
                     }
+                    #[cfg(unix)]
                     Render::DeviceDrawing(_, reply) => {
                         let _ = reply.send(None);
                     }
+                    #[cfg(unix)]
                     Render::TurnStats(reply) => {
                         let _ = reply.send(turns::TurnStats::default());
                     }
@@ -828,7 +836,7 @@ impl Renderer {
         let _ = self.0.try_send(Render::Hurry);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn device_drawing(&self, size: (u16, u16)) -> Result<Option<DeviceDrawing>> {
         let (reply, read) = mpsc::sync_channel(1);
         self.0
@@ -838,7 +846,7 @@ impl Renderer {
             .context("Ghostty renderer did not answer")
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn turn_stats(&self) -> Result<turns::TurnStats> {
         let (reply, read) = mpsc::sync_channel(1);
         self.0

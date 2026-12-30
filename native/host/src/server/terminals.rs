@@ -129,6 +129,7 @@ pub(crate) struct Hold {
 }
 
 impl Hold {
+    #[cfg(test)]
     pub fn set_local_grid(&mut self, client: u64, size: (u16, u16)) -> (u16, u16) {
         self.set_local_grid_at(client, size, Instant::now())
     }
@@ -146,26 +147,12 @@ impl Hold {
         self.target_size_at(now).unwrap_or_else(|| clamp_size(size))
     }
 
-    pub fn leave_local_grid(&mut self, client: u64) {
-        self.leave_local_grid_at(client, Instant::now());
-    }
-
     pub fn leave_local_grid_at(&mut self, client: u64, now: Instant) {
         if let Some(grid) = self.grids.get_mut(&ViewerKey::Local(client))
             && grid.left_at.is_none()
         {
             grid.left_at = Some(now);
         }
-    }
-
-    #[cfg(feature = "reach-setup")]
-    pub fn set_paired_grid(
-        &mut self,
-        device: &str,
-        size: (u16, u16),
-        is_phone: bool,
-    ) -> (u16, u16) {
-        self.set_paired_grid_at(device, size, is_phone, Instant::now())
     }
 
     #[cfg(feature = "reach-setup")]
@@ -186,11 +173,6 @@ impl Hold {
         );
         self.prune_at(now);
         self.target_size_at(now).unwrap_or_else(|| clamp_size(size))
-    }
-
-    #[cfg(feature = "reach-setup")]
-    pub fn leave_paired_grid(&mut self, device: &str) {
-        self.leave_paired_grid_at(device, Instant::now());
     }
 
     #[cfg(feature = "reach-setup")]
@@ -240,6 +222,7 @@ impl Hold {
             .map(|grid| clamp_size(grid.size))
     }
 
+    #[cfg(test)]
     pub fn target_size(&self) -> Option<(u16, u16)> {
         self.target_size_at(Instant::now())
     }
@@ -276,6 +259,7 @@ impl Hold {
         sizes
     }
 
+    #[cfg(test)]
     pub fn add_local_viewer(&mut self, client: u64) {
         self.local_viewers.insert(client);
     }
