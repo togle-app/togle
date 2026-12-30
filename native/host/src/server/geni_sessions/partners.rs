@@ -1077,11 +1077,24 @@ impl Host {
                 entry: self.mail_entry(me, &kept, false, false)?,
             });
         }
+        // A transiently busy journal must leave the original offer retryable.
+        // A private or otherwise blocked turn still confirms without edit rights.
+        let turn = if self
+            .leading
+            .partners
+            .tasks
+            .get(id)
+            .is_some_and(|s| s.needs_edit_turn())
+        {
+            self.cli.get(&me).context(STOPPED)?.edit_turn()?
+        } else {
+            None
+        };
         self.leading.partners.book.confirm_arrival(id)?;
         // Exactly one host turn can own this attempt. Repeating a receipt
         // cannot refresh the scope after a stop, personal turn or restart.
         if let Some(scope) = self.leading.partners.tasks.get_mut(id) {
-            scope.turn = self.cli.get(&me).and_then(|j| j.edit_turn());
+            scope.turn = turn;
         }
         Ok(Answer::Confirmed { message: id.into() })
     }

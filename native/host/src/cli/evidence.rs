@@ -249,6 +249,34 @@ impl Evidence {
         Some(if works { Said::Works } else { Said::Rests })
     }
 
+    /// A tool call can arrive entirely within the display sampling interval.
+    /// Refresh the bound rollout before comparing turns. An older badge read
+    /// must not be able to replace this observation afterwards.
+    #[cfg(feature = "geni-api")]
+    pub(super) fn edit_checkpoint(
+        &mut self,
+        archive: &Archive,
+        osc: Option<(togle_session::AgentStatus, bool, u64)>,
+    ) -> anyhow::Result<Option<Report>> {
+        if !archive
+            .session
+            .cli
+            .as_ref()
+            .is_some_and(|cli| cli.provider == Provider::Codex)
+            || archive.resume.is_none()
+        {
+            return Ok(None);
+        }
+        self.looked = None;
+        self.look(archive, osc);
+        let turns = self.turns.as_ref().filter(|turns| turns.complete);
+        anyhow::ensure!(
+            turns.is_some(),
+            "Turn evidence is incomplete. Retry the same request."
+        );
+        Ok(turns.and_then(|turns| turns.report))
+    }
+
     /// False asks a display-only caller to reuse its last status. No worker
     /// can write to the program, approve an action or acquire a journal lock.
     pub(super) fn display_ready(&mut self, archive: &Archive) -> bool {

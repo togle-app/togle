@@ -74,13 +74,27 @@ pub(crate) struct TaskBinding {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct EditTurn {
     turn: (Option<u64>, bool),
+    lifecycle: Option<super::status::Report>,
+    entered: u64,
     personal: Option<String>,
     draft: u64,
 }
 impl Journal {
-    pub(crate) fn edit_turn(&self) -> Option<EditTurn> {
-        let mut state = self.state.try_lock().ok()?;
-        if !self.can_read_mail(&mut state)
+    pub(crate) fn edit_turn(&self) -> Result<Option<EditTurn>> {
+        let mut lock = self
+            .state
+            .try_lock()
+            .map_err(|_| anyhow::anyhow!("Session busy. Retry the same request."))?;
+        let state = &mut *lock;
+        let lifecycle = state
+            .evidence
+            .edit_checkpoint(&state.archive, self.port.osc_status())?;
+        if lifecycle.is_some() {
+            state.status(&self.port);
+        }
+        if !self.can_read_mail(state)
+            || self.port.has_personal_input()
+            || lifecycle.is_some_and(|row| row.event != super::status::Event::Work)
             || state.requests.asks()
             || state.shown.is_some()
             || state.requests.yolo().enabled
@@ -88,10 +102,12 @@ impl Journal {
             || !state.archive.draft.images.is_empty()
             || state.archive.draft.quote.is_some()
         {
-            return None;
+            return Ok(None);
         }
-        Some(EditTurn {
+        Ok(Some(EditTurn {
             turn: state.turns.newest(),
+            lifecycle,
+            entered: self.port.entered(),
             personal: state
                 .archive
                 .messages
@@ -100,7 +116,7 @@ impl Journal {
                 .find(|m| m.user && m.sender.is_none())
                 .map(|m| m.id.clone()),
             draft: state.archive.draft.version,
-        })
+        }))
     }
     #[cfg(test)]
     pub(crate) fn simulate_task_stop(&self) {
@@ -641,6 +657,68 @@ mod tests {
         assert!(book.offer(7, &ids).is_err());
         assert!(writer.try_recv().is_err());
         assert!(cli.sent().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn codex_sample_turn_is_fresh_even_before_the_next_badge_poll() -> Result<()> {
+        use crate::cli::{ResumeRecord, profile};
+        use std::io::Write;
+        let cli = Cli::new(Mode::Idle);
+        let j = &cli.journal;
+        let home = cli.program.root.path().canonicalize()?;
+        let thread = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+        let relative =
+            std::path::PathBuf::from(format!("sessions/2026/12/30/rollout-test-{thread}.jsonl"));
+        std::fs::create_dir_all(home.join(relative.parent().unwrap()))?;
+        let mut log = std::fs::File::create(home.join(&relative))?;
+        let emit = |log: &mut std::fs::File, kind: &str| {
+            writeln!(
+                log,
+                "{}",
+                serde_json::json!({
+                    "type": "event_msg",
+                    "timestamp": chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).to_rfc3339(),
+                    "payload": {"type": kind, "thread_id": thread}
+                })
+            )
+        };
+        let binding =
+            profile::Binding::record(&crate::local::Account::own(Provider::Codex, &home))?;
+        {
+            let mut state = j.state.lock().unwrap();
+            state.archive.session.cli.as_mut().unwrap().provider = Provider::Codex;
+            state.archive.resume = Some(ResumeRecord {
+                rollout: Some(relative),
+                found: true,
+                ..ResumeRecord::new(thread.into(), home, binding)
+            });
+            assert!(j.edit_turn().is_err(), "busy must be retryable");
+        }
+        emit(&mut log, "task_started")?;
+        emit(&mut log, "task_complete")?;
+        assert!(j.edit_turn()?.is_none());
+        let cached = j.state.lock().unwrap().turns.newest();
+        emit(&mut log, "task_started")?;
+        // The old confirmation copied this idle value. Its next status
+        // poll observed a different turn, despite no intervening input.
+        assert_eq!(j.state.lock().unwrap().turns.newest(), cached);
+        let confirmed = j.edit_turn()?.expect("current wake turn");
+        assert_ne!(confirmed.turn, cached);
+        assert!(confirmed.turn.1);
+        for _ in 0..3 {
+            j.chat();
+            assert!(j.edit_turn()?.as_ref() == Some(&confirmed));
+        }
+        // Both edges can occur between display polls. Even if the screen
+        // stays busy, another lifecycle record must invalidate the attempt.
+        emit(&mut log, "task_complete")?;
+        emit(&mut log, "task_started")?;
+        let newer = j.edit_turn()?.expect("new turn");
+        assert_ne!(newer.lifecycle, confirmed.lifecycle);
+        assert!(newer != confirmed);
+        write!(log, "{{")?;
+        assert!(j.edit_turn().is_err());
         Ok(())
     }
 

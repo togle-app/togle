@@ -11,6 +11,8 @@ const EXPIRED: &str = "Assignment expired or revoked. Stop work and report to th
 const PAIRED: &str = "Only a confirmed team lead can assign to a paired worker.";
 const AUTOMATIC: &str = "The worker has session-wide automatic approval. Togle cannot scope it to this task. Handle the work at the leader.";
 const LIMIT: usize = 256;
+const TURN_CHANGED: &str = "The confirmed turn changed or could not be verified. Do not retry the edit. Ask the leader to revoke this task and assign a new one if still needed.";
+const ALREADY_STAGED: &str = "This goal already has a proposal.";
 const TTL: Duration = Duration::from_secs(3600);
 
 #[derive(Clone)]
@@ -24,6 +26,12 @@ pub(super) struct Scope {
     text: String,
     deadline: Instant,
     pub(super) turn: Option<crate::cli::partner::EditTurn>,
+}
+
+impl Scope {
+    pub(super) fn needs_edit_turn(&self) -> bool {
+        self.task.sample.is_some()
+    }
 }
 
 // One slot per new human goal, bounded by the goal history limit. Neither
@@ -245,6 +253,7 @@ impl Host {
             .get(message)
             .context(UNKNOWN_MESSAGE)?;
         let owns = me == scope.leader || me == scope.from;
+        let worker = me == scope.to;
         ensure!(owns || !revoke && me == scope.to, UNKNOWN_MESSAGE);
         let mut task = scope.task.clone();
         if revoke
@@ -281,8 +290,29 @@ impl Host {
         if !task.active {
             task.sample = None;
         }
-        if task.active && task.sample.is_some() && self.edit_allowed(me, message).is_ok() {
-            task.automatic_action = Some("stage_edit".into());
+        if worker
+            && task.active
+            && task.sample.is_some()
+            && self
+                .leading
+                .partners
+                .book
+                .letter(message)?
+                .is_some_and(|k| k.letter.receipt == Receipt::Received)
+        {
+            match self.edit_allowed(me, message) {
+                Ok(_) => task.automatic_action = Some("stage_edit".into()),
+                Err(error) => {
+                    task.guidance.push_str(" Sample proposal unavailable. ");
+                    // Never expose journal or storage errors in a task.
+                    task.guidance.push_str(match error.to_string().as_str() {
+                        TURN_CHANGED => TURN_CHANGED,
+                        ALREADY_STAGED => ALREADY_STAGED,
+                        EXPIRED => EXPIRED,
+                        _ => "The host could not verify this action. Recheck task_status before acting. Report persistent failures to the leader.",
+                    });
+                }
+            }
         }
         Ok(Answer::Task(task))
     }
@@ -518,11 +548,11 @@ impl Host {
                 && scope.task.sample.is_some()
                 && scope.task.parent.is_none()
                 && scope.from == scope.leader
-                && scope.task.root == id
-                && scope.turn.is_some()
-                && scope.turn == self.cli.get(&me).and_then(|j| j.edit_turn()),
+                && scope.task.root == id,
             EXPIRED
         );
+        let turn = self.cli.get(&me).context(EXPIRED)?.edit_turn()?;
+        ensure!(scope.turn.is_some() && scope.turn == turn, TURN_CHANGED);
         let ctx = scope.task.context.as_ref().context(EXPIRED)?;
         let current = self.edge(&ctx.goal, scope.from, scope.to, true)?;
         ensure!(
@@ -551,7 +581,7 @@ impl Host {
         let slot = desk.proposal_for(ctx)?;
         ensure!(
             slot.staged.as_ref().is_none_or(|diff| diff.message == id),
-            "This goal already has a proposal."
+            ALREADY_STAGED
         );
         Ok(scope)
     }

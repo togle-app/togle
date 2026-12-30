@@ -183,10 +183,32 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
             ));
             d.host.cli[&worker].draft(String::new(), None, draft.version)?;
             d.host.resolve_mail(worker, &private, false)?;
+            let Answer::Task(blocked) = d.host.task_status(worker, &private, false)? else {
+                bail!("Missing confirmed task")
+            };
+            assert!(
+                blocked.active && blocked.sample.is_some() && blocked.automatic_action.is_none()
+            );
+            assert!(blocked.guidance.contains("revoke this task"));
+            assert!(!blocked.guidance.contains("Personal draft"));
             assert!(matches!(
                 tool(&mut d, worker, edit(&private)),
                 Answer::Refused { .. }
             ));
+            d.host.task_status(lead, &private, true)?;
+            let replacement = gone(tool(&mut d, lead, assign("replacement"))).message;
+            assert_ne!(replacement, private);
+            mail(&mut d, worker);
+            let Answer::Task(reissued) = d.host.task_status(worker, &replacement, false)? else {
+                bail!("Missing replacement")
+            };
+            assert_eq!(reissued.automatic_action.as_deref(), Some("stage_edit"));
+            assert!(
+                d.host
+                    .stage_edit(worker, &private, "Inbox", "Stale")
+                    .is_err()
+            );
+            d.host.task_status(lead, &replacement, true)?;
             let stopped = gone(tool(&mut d, lead, assign("stop"))).message;
             mail(&mut d, worker);
             d.host.cli[&worker].simulate_task_stop();
