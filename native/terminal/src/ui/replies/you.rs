@@ -38,7 +38,7 @@ pub struct YouCard<'a> {
 
 impl<'a> YouCard<'a> {
     fn writer(&self) -> (Writer<'a>, &'a str) {
-        Writer::of(self.sender, self.text)
+        Writer::for_display(self.sender, self.text)
     }
 
     /// Whether someone asked for all of its words.
@@ -126,6 +126,7 @@ impl<'a> YouCard<'a> {
             };
             let author = match self.writer().0 {
                 Writer::Person => "You",
+                Writer::Unattributed => "Message",
                 _ => "Agent",
             };
             ui.label(LayoutJob::single_section(author.into(), name));

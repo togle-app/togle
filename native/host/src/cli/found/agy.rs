@@ -127,6 +127,7 @@ fn read(home: &Path, profile: &AgentProfile) -> Result<Vec<Row>> {
             updated,
         );
         found.push(Row {
+            codex_fork: false,
             id: number(Provider::Antigravity, &profile.id, &thread),
             profile: profile.clone(),
             thread,

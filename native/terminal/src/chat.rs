@@ -22,7 +22,7 @@ use crate::{
 use eframe::egui::{self, Ui};
 pub(crate) use output::{Handed, Place, READS};
 use outside::Banner;
-pub(crate) use outside::{Go, Vacancy, opening};
+pub(crate) use outside::{Go, Vacancy, can_return, opening};
 use post::{Back, Event, Line, Order, Picture, Post, Words as Said};
 pub(crate) use reply::Echoes;
 use requests::{Asked, Requests, Reveal};
@@ -619,7 +619,7 @@ impl ChatPanel {
         if reveal == Reveal::Expired && !view.disconnected {
             self.error = Some("That request is no longer pending.".into());
         }
-        let writes = self.writes(view, false);
+        let writes = !original.elsewhere() && self.writes(view, false);
         self.outside(ui, client, original, view.can_resume);
         let known = view.can_resume || view.notice.is_some() || original.outside.is_some();
         if view.disconnected && !known {
@@ -672,8 +672,18 @@ impl ChatPanel {
         pressed
     }
 
+    pub(crate) fn original_ready(&self) -> bool {
+        #[cfg(windows)]
+        return self.console.ready();
+        #[cfg(not(windows))]
+        false
+    }
+
     /// The line about a conversation that Togle does not run.
     fn outside(&mut self, ui: &mut Ui, client: &Client, original: &Session, continues: bool) {
+        if original.elsewhere() && self.original_ready() {
+            return;
+        }
         #[cfg(windows)]
         if original.elsewhere() {
             self.console.retry(ui);

@@ -691,3 +691,37 @@ mod tests {
         }
     }
 }
+
+/// No local PTY does not imply the external program has stopped.
+pub(crate) fn external_connection(session: &togle_session::Session) -> Connection {
+    Connection::Live {
+        state: SessionStatus::from_local(session),
+        says: None,
+        reads: true,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn external_readonly_footer_uses_the_header_status() {
+    let mut session: togle_session::Session = serde_json::from_value(serde_json::json!({
+        "id": 7, "pid": 0, "folder": ".", "ended": true, "outside": "window"
+    }))
+    .unwrap();
+    for status in [
+        togle_session::AgentStatus::Working,
+        togle_session::AgentStatus::Waiting,
+        togle_session::AgentStatus::Ready,
+        togle_session::AgentStatus::Idle,
+    ] {
+        session.set_agent_status(status);
+        assert_eq!(
+            external_connection(&session),
+            Connection::Live {
+                state: status.into(),
+                says: None,
+                reads: true
+            }
+        );
+    }
+}

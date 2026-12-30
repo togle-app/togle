@@ -311,7 +311,7 @@ fn session_words(ui: &Ui, detail: &Detail) -> Vec<Part<'static, Press>> {
         let lines = detail.messages.iter().map(|line| {
             // Another agent wrote it into this chat.
             let (writer, words) = match line.user {
-                true => Writer::of(line.sender.as_deref(), &line.text),
+                true => Writer::for_display(line.sender.as_deref(), &line.text),
                 false => (Writer::Person, &*line.text),
             };
             let other = writer.place();

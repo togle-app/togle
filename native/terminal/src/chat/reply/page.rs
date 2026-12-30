@@ -124,7 +124,11 @@ fn turns<'a>(
     let nothing = rows.peek().is_none();
     let opening = rows.peek().copied();
     let opening = opening
-        .filter(|row| thread.earlier == Earlier::Complete && row.by_person())
+        .filter(|row| {
+            thread.earlier == Earlier::Complete
+                && row.by_person()
+                && row.text != togle_session::collab::LEGACY_REMINDER
+        })
         .and_then(|row| row.meta.brief(&row.text, !row.images.is_empty()));
     let (brief, mut shown) = heading_brief(about.notes, opening);
     let brief = brief.unwrap_or_default().trim().to_owned();
@@ -345,7 +349,7 @@ impl ChatPanel {
         let answers = requests::question(&view.pending).map(|(request, _)| request);
         let writing = Writing {
             field: reply_field(original.id),
-            writes: console || self.writes(view, false),
+            writes: console || !original.elsewhere() && self.writes(view, false),
             console,
             answers: answers.filter(|_| !console),
             cards,
@@ -600,7 +604,7 @@ impl ChatPanel {
                 return console.message.is_some() || !console.files.is_empty();
             }
             // Its terminal was lost, and someone can connect it again.
-            if original.elsewhere() && original.ended && !console.follows() && !console.released {
+            if original.elsewhere() && console.can_retry() {
                 return true;
             }
         }

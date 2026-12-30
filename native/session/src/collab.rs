@@ -1028,6 +1028,8 @@ pub enum Writer<'a> {
     Session(&'a Party),
     /// It looks like a message of a session, and nothing says which one.
     Unknown,
+    /// A transcript can carry a literal reminder without any provenance.
+    Unattributed,
 }
 
 impl<'a> Writer<'a> {
@@ -1045,12 +1047,22 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Keep an exact legacy wake visible without guessing who sent it.
+    /// This is display only: it cannot alter routing, delivery or user text.
+    pub fn for_display(sender: Option<&'a Party>, text: &'a str) -> (Self, &'a str) {
+        if sender.is_none() && text == LEGACY_REMINDER {
+            return (Self::Unattributed, text);
+        }
+        Self::of(sender, text)
+    }
+
     /// What stands above the words when a person did not write them.
     pub fn place(self) -> Option<String> {
         match self {
             Self::Person => None,
             Self::Session(party) => Some(party.place()),
             Self::Unknown => Some("From another session".into()),
+            Self::Unattributed => Some("Sender unverified".into()),
         }
     }
 }
@@ -1078,6 +1090,28 @@ mod tests {
             only_receipt: false,
             receipt: Receipt::Sending,
         }
+    }
+
+    #[test]
+    fn external_readonly_unverified_reminder_never_invents_a_sender() {
+        let sender = letter("Check").from;
+        assert_eq!(
+            Writer::for_display(None, LEGACY_REMINDER),
+            (Writer::Unattributed, LEGACY_REMINDER)
+        );
+        assert_eq!(
+            Writer::for_display(Some(&sender), LEGACY_REMINDER),
+            (Writer::Session(&sender), LEGACY_REMINDER)
+        );
+        assert_eq!(
+            Writer::of(None, LEGACY_REMINDER),
+            (Writer::Person, LEGACY_REMINDER)
+        );
+        let human = format!("Explain this line: {LEGACY_REMINDER}");
+        assert_eq!(
+            Writer::for_display(None, &human),
+            (Writer::Person, human.as_str())
+        );
     }
 
     #[test]

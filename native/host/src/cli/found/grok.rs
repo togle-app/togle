@@ -154,6 +154,7 @@ fn head(record: &Record) -> Option<Head> {
         created,
         continues,
         window: false,
+        codex_fork: false,
         result: None,
     })
 }
@@ -183,6 +184,7 @@ pub(super) fn rows(
         .map(|(record, head)| {
             let updated = updated_at(&record);
             Row {
+                codex_fork: false,
                 id: number(Provider::Grok, &profile.id, &record.thread),
                 profile: profile.clone(),
                 open: running.get(&record.thread).cloned(),

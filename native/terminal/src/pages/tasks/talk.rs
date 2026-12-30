@@ -125,7 +125,7 @@ impl<'a> Thread<'a> {
     fn said(&self, ui: &Ui, message: Spoken<'a>) -> Said<'a> {
         let Spoken { key, me, text, .. } = message;
         let (from, text) = match me {
-            true => Writer::of(message.sender, text),
+            true => Writer::for_display(message.sender, text),
             false => (Writer::Person, text),
         };
         let pictures = message.pictures.is_some();
@@ -602,6 +602,19 @@ mod tests {
                 "agent: rich",
             ]
         );
+    }
+
+    #[test]
+    fn external_readonly_wake_text_stays_visible_without_claiming_the_person_wrote_it() {
+        let words = togle_session::collab::LEGACY_REMINDER;
+        let turns = with_ui(|ui| {
+            let mut thread = Thread::new(Earlier::Complete, None, true, false);
+            thread.add(ui, message("1", true, words));
+            thread.add(ui, message("2", true, "Explain this reminder."));
+            outline(&thread.turns())
+        });
+        assert_eq!(turns[0], format!("Sender unverified: {words}"));
+        assert_eq!(turns[1], "me: Explain this reminder.");
     }
 
     /// A person sees this page on the phone and for a paired computer.

@@ -201,6 +201,119 @@ fn codex_lists_what_a_person_started_and_skips_its_helpers() {
 }
 
 #[test]
+fn external_readonly_fork_is_distinct_from_its_managed_parent_and_helpers() -> Result<()> {
+    let home = Home::new();
+    let (folder, profile) = home.account(Provider::Codex);
+    let file = |id: &str| {
+        folder
+            .join("sessions/2026/12/20")
+            .join(format!("rollout-test-{id}.jsonl"))
+    };
+    let ask = |id: &str, text: &str| {
+        json!({"type":"event_msg","payload":{
+        "type":"user_message","thread_id":id,"message":text}})
+    };
+    let meta = |id: &str, owner: &str, parent: Option<&str>| {
+        json!({"type":"session_meta",
+        "payload":{"source":"cli","thread_source":"user","id":id,"session_id":owner,
+        "forked_from_id":parent,"cwd":home.project,"timestamp":"2026-12-20T10:00:00Z"}})
+    };
+    let same = "The same opening";
+    write(
+        &file(ONE),
+        &[
+            meta(ONE, ONE, None),
+            ask(ONE, same),
+            ask(ONE, "Parent only"),
+        ],
+    );
+    let mut header = meta(TWO, TWO, Some(ONE));
+    header["payload"]["history_base"] =
+        json!({"thread_id":ONE,"end_ordinal_exclusive":1,"end_byte_offset":200});
+    let mut inherited = ask(TWO, same);
+    inherited["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("thread_id");
+    write(&file(TWO), &[header, inherited, ask(TWO, "Fork only")]);
+    write(
+        &file(THREE),
+        &[meta(THREE, ONE, None), ask(THREE, "Internal")],
+    );
+    write(
+        &folder.join("session_index.jsonl"),
+        &[json!({"id":TWO,"thread_name":same})],
+    );
+    let rows = home.look();
+    assert_eq!(rows.len(), 2);
+    let parent = rows.iter().find(|r| r.thread == ONE).unwrap();
+    let fork = rows.iter().find(|r| r.thread == TWO).unwrap();
+    let mut own = parent.session();
+    own.id = 7;
+    own.outside = None;
+    own.queued_start = true;
+    own.label = Some("Managed".into());
+    let starting = Starting {
+        provider: Provider::Codex,
+        profile: profile.id,
+        folder: home.project.clone(),
+        since: parent.created,
+    };
+    let mut repeated = rows.clone();
+    repeated.push(fork.clone());
+    let listed = joined(&repeated, vec![(own, Some(parent.thread()))], &[starting]);
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, 7);
+    assert!(listed[0].queued_start && !listed[1].queued_start);
+    assert_eq!(listed[0].label.as_deref(), Some("Managed"));
+    assert_eq!(listed[1].id, fork.id);
+    assert_eq!(listed[1].label.as_deref(), Some("Fork · Fork only"));
+    for (row, last) in [(parent, "Parent only"), (fork, "Fork only")] {
+        let mut record = row.archive(&home.root)?;
+        record.follow_found(&mut None)?;
+        let cards = all_cards(&record);
+        assert_eq!(
+            cards.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+            [same, last]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn external_readonly_forks_do_not_inherit_titles_or_use_reminders_as_subjects() {
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    for id in [TWO, THREE] {
+        let path = folder.join(format!("sessions/2026/12/20/rollout-test-{id}.jsonl"));
+        write(
+            &path,
+            &[
+                json!({"type":"session_meta","payload":{"source":"cli","thread_source":"user",
+                "id":id,"session_id":id,"forked_from_id":ONE,"cwd":home.project}}),
+                json!({"type":"event_msg","payload":{"type":"user_message",
+                "thread_id":ONE,"message":"Parent only"}}),
+                json!({"type":"event_msg","payload":{"type":"user_message",
+                "message":"Inherited"}}),
+                json!({"type":"event_msg","payload":{"type":"user_message",
+                "thread_id":id,"message":togle_session::collab::LEGACY_REMINDER}}),
+            ],
+        );
+        let rows = home.look();
+        if id == TWO {
+            assert_eq!(titles(&rows), ["Fork · Codex"]);
+        } else {
+            assert_eq!(rows.len(), 2);
+            assert_ne!(rows[0].title, rows[1].title);
+            assert!(
+                rows.iter()
+                    .all(|row| row.title.starts_with("Fork · Codex ("))
+            );
+        }
+    }
+}
+
+#[test]
 fn what_togle_checks_work_in_is_never_listed() {
     let home = Home::new();
     let (folder, _) = home.account(Provider::Codex);

@@ -4,6 +4,10 @@ use eframe::egui::Ui;
 use togle_native_terminal::ui::{BannerButton, banner, foot_problem, page::SmallStyle};
 use togle_session::{Outside, Session};
 
+pub(crate) fn can_return(session: &Session, has_screen: bool) -> bool {
+    !session.scheduled_run() && (!session.elsewhere() || has_screen)
+}
+
 /// What a person wants done with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Go {
@@ -38,7 +42,7 @@ pub(super) struct Banner<'a> {
 }
 
 const GONE: &str = "The folder of this conversation is gone, so it can’t continue here.";
-const WINDOW: &str = "It runs in its own window, where it is answered.";
+const WINDOW: &str = "Read-only history. No terminal is verified for this conversation.";
 const TERMINAL: &str =
     "It runs in a terminal. Take over ends it there and opens the same conversation here.";
 
@@ -210,6 +214,18 @@ mod tests {
     }
 
     #[test]
+    fn external_readonly_has_no_terminal_navigation_without_a_screen() {
+        let mut row = session();
+        for kind in [Outside::Window, Outside::Terminal] {
+            row.outside = Some(kind);
+            assert!(!can_return(&row, false));
+            assert!(can_return(&row, true));
+        }
+        row.outside = None;
+        assert!(can_return(&row, false));
+    }
+
+    #[test]
     fn each_place_has_its_own_words() {
         let mut session = session();
         let mut shown = |outside, waiting, set: &dyn Fn(&mut Banner<'_>)| {
@@ -255,7 +271,10 @@ mod tests {
         // An editor's own window, or a host that cannot move it.
         for (outside, moves) in [(Outside::Window, true), (Outside::Terminal, false)] {
             let (text, buttons) = shown(outside, 0, &|line| line.moves = moves);
-            assert_eq!(text, "It runs in its own window, where it is answered.");
+            assert_eq!(
+                text,
+                "Read-only history. No terminal is verified for this conversation."
+            );
             assert!(buttons.is_empty());
         }
 

@@ -26,14 +26,20 @@ pub(in crate::cli::found) fn console_for_input(
     home: &Path,
     file: &Path,
     root: &str,
+    on_host: bool,
 ) -> Option<Owner> {
-    prove(home, file, root, SLOW)
+    prove(home, file, root, on_host, SLOW)
 }
 
-fn prove(home: &Path, file: &Path, root: &str, slow: Duration) -> Option<Owner> {
+fn prove(home: &Path, file: &Path, root: &str, on_host: bool, slow: Duration) -> Option<Owner> {
     let start = Instant::now();
-    let workers = console_children(home, file, root)?;
+    let workers = console_children(home, file, root, on_host)?;
     let owner = codex_writer(home, root, &workers)?;
+    // After a TUI fork even a single, exclusive writer may still belong
+    // to a managed session. Never attach a second keyboard to that job.
+    if on_host && crate::process::agents::has(owner.0) != Some(false) {
+        return None;
+    }
     (start.elapsed() < slow).then_some(owner)
 }
 
@@ -55,9 +61,19 @@ fn header(home: &Path, path: &Path, id: &str) -> Option<Value> {
     (row["type"] == "session_meta" && meta["id"] == id).then(|| meta.clone())
 }
 
-fn console_children(home: &Path, file: &Path, root: &str) -> Option<HashSet<String>> {
+fn console_children(
+    home: &Path,
+    file: &Path,
+    root: &str,
+    on_host: bool,
+) -> Option<HashSet<String>> {
     let meta = header(home, &home.join(file), root)?;
-    if !main_thread(&meta, false) || !(meta["session_id"].is_null() || meta["session_id"] == root) {
+    // An updating desktop cannot inspect the running host's agent job.
+    if meta["source"] != "cli"
+        || !main_thread(&meta, false)
+        || !(meta["session_id"].is_null() || meta["session_id"] == root)
+        || (!on_host && !meta["forked_from_id"].is_null())
+    {
         return None;
     }
     let mut locked = open::codex(home);
@@ -114,6 +130,39 @@ mod tests {
     use std::{fs, os::windows::fs::OpenOptionsExt};
 
     #[test]
+    fn external_readonly_fork_follows_only_an_independent_verified_writer() -> anyhow::Result<()> {
+        use crate::cli::transcript::pretend::{Agent, id};
+        use std::os::windows::io::AsRawHandle;
+        let dir = tempfile::tempdir()?;
+        let home = dir.path();
+        let folder = home.join("thread-writer-locks");
+        fs::create_dir(&folder)?;
+        let sessions = home.join("sessions/2026/10/30");
+        fs::create_dir_all(&sessions)?;
+        let file = sessions.join(format!("rollout-today-{}.jsonl", id(2)));
+        let meta = json!({"type":"session_meta","payload":{"source":"cli","thread_source":"user",
+            "id":id(2), "session_id":id(2), "forked_from_id":id(1)}});
+        fs::write(&file, meta.to_string())?;
+        let mut managed = Agent::new(&folder)?;
+        crate::process::agents::enter(managed.child.as_raw_handle())?;
+        let target = || console_for_input(home, &file, &id(2), true).map(|pair| pair.0);
+        managed.act("lock", 1)?;
+        managed.act("lock", 2)?;
+        assert_eq!(target(), None);
+        managed.act("free", 1)?;
+        assert_eq!(target(), None, "managed writer switched to the fork");
+        managed.act("free", 2)?;
+        managed.act("lock", 1)?;
+        let mut independent = Agent::new(&folder)?;
+        independent.act("lock", 2)?;
+        assert_eq!(target(), Some(independent.child.id()));
+        assert_eq!(console_for_input(home, &file, &id(2), false), None);
+        independent.act("free", 2)?;
+        assert_eq!(target(), None, "never fall back to the parent");
+        Ok(())
+    }
+
+    #[test]
     fn keys_never_go_by_an_earlier_answer() -> anyhow::Result<()> {
         use crate::cli::transcript::{
             pretend::{Agent, id},
@@ -138,13 +187,17 @@ mod tests {
         )?;
         let (mut first, mut second) = (Agent::new(&folder)?, Agent::new(&folder)?);
         let (p, q) = (Some(first.child.id()), Some(second.child.id()));
-        let target = || console_for_input(home, &path, &id(1)).map(|(pid, _)| pid);
+        let target = || console_for_input(home, &path, &id(1), true).map(|(pid, _)| pid);
         first.act("lock", 1)?;
         first.act("lock", 2)?;
         second.act("lock", 3)?;
         assert_eq!((target(), questions(&folder)), (p, 2), "not its worker");
         assert_eq!((target(), questions(&folder)), (p, 2), "asked again");
-        assert_eq!(prove(home, &path, &id(1), Duration::ZERO), None, "too slow");
+        assert_eq!(
+            prove(home, &path, &id(1), true, Duration::ZERO),
+            None,
+            "too slow"
+        );
         // Both go on, and nobody looks while a lock is free. The second
         // conversation of the one that is watched comes from the other.
         second.act("free", 3)?;
@@ -192,7 +245,7 @@ mod tests {
             path
         };
         let sub = |parent: &str| json!({"subagent":{"thread_spawn":{"parent_thread_id":parent}}});
-        let path = put(root, root, json!("vscode"));
+        let path = put(root, root, json!("cli"));
         put(child, root, sub(root));
         put(nested, root, sub(child));
         put(other, other, sub(root));
@@ -201,7 +254,7 @@ mod tests {
             let id = format!("{number}1234567-89ab-cdef-0123-456789abcdef");
             put(&id, root, sub(root));
         }
-        let check = || console_children(home, &path, root).unwrap();
+        let check = || console_children(home, &path, root, true).unwrap();
         let workers: HashSet<_> = [child.to_owned(), nested.to_owned()].into();
         let before = crate::cli::found::ASKED.get();
         assert_eq!(check(), workers);
@@ -221,8 +274,10 @@ mod tests {
         assert!(check().is_empty());
         put(child, root, json!("cli"));
         assert!(check().is_empty());
+        put(root, root, json!("vscode"));
+        assert!(console_children(home, &path, root, true).is_none());
         put(root, root, json!("exec"));
-        assert!(console_children(home, &path, root).is_none());
+        assert!(console_children(home, &path, root, true).is_none());
         drop(keep);
     }
 }

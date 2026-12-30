@@ -86,6 +86,7 @@ pub(crate) struct Starting {
 #[derive(Clone)]
 struct Row {
     id: u64,
+    codex_fork: bool,
     profile: AgentProfile,
     thread: String,
     folder: PathBuf,
@@ -112,6 +113,7 @@ struct Head {
     created: u64,
     continues: bool,
     window: bool,
+    codex_fork: bool,
     result: Option<(u64, togle_session::AgentStatus)>,
 }
 
@@ -510,9 +512,12 @@ fn joined(
                 && local::same_folder(&session.folder, &row.folder)
         })
     };
-    let others = rows
-        .iter()
-        .filter(|row| found.contains_key(&row.thread()) && !begins(row));
+    let mut listed: BTreeSet<_> = sessions.iter().map(|session| session.id).collect();
+    let others = rows.iter().filter(|row| {
+        found.contains_key(&row.thread())
+            && (row.codex_fork || !begins(row))
+            && listed.insert(row.id)
+    });
     sessions.extend(others.map(Row::session));
     sessions
 }
@@ -541,6 +546,9 @@ pub(crate) fn refresh_external(root: &Path, sessions: &mut [Session]) {
             && outside(root, session.id)
         {
             let fresh = row.session();
+            if row.codex_fork {
+                session.label = fresh.label;
+            }
             session.outside = fresh.outside;
             session.working = fresh.working;
             session.waiting = fresh.waiting;
@@ -556,15 +564,15 @@ pub(crate) fn refresh_external(root: &Path, sessions: &mut [Session]) {
 /// from the local finder may be followed. A saved label is not an identity.
 /// Whoever gets this answer may type there, so it is proven at each call.
 #[cfg(windows)]
-pub(crate) fn console_for_input(root: &Path, id: u64) -> Option<(u32, u64)> {
+pub(crate) fn console_for_input(root: &Path, id: u64, on_host: bool) -> Option<(u32, u64)> {
     if !accounts::enabled() || !outside(root, id) {
         return None;
     }
     let row = row(root, id)?;
-    if row.profile.provider != Provider::Codex || row.open?.how == Outside::Background {
+    if row.profile.provider != Provider::Codex || row.open?.how != Outside::Terminal {
         return None;
     }
-    codex::console_for_input(&row.home, row.file.as_deref()?, &row.thread)
+    codex::console_for_input(&row.home, row.file.as_deref()?, &row.thread, on_host)
 }
 
 /// The conversation as Chat shows it, or `None` when Togle has its own record.

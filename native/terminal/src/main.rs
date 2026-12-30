@@ -349,7 +349,12 @@ impl Window {
             go = go.or(shown.go);
             if let Some(bar) = shown.bar {
                 let runs = pane.live.is_some().then(|| pane.runs());
-                let connection = pane.connection();
+                let connection =
+                    if index == 0 && pane.live.is_none() && workspace.master.elsewhere() {
+                        terminal_pane::external_connection(&workspace.master)
+                    } else {
+                        pane.connection()
+                    };
                 let foot = terminal_layout::foot(ui, ("foot", id), bar, &connection, runs);
                 if foot.attaches {
                     pane.choose_files();
@@ -618,7 +623,8 @@ impl Window {
             workspace.foot = false;
             #[cfg(windows)]
             if let Some(chat) = workspace.codex.as_mut() {
-                let visible = self.primary.live.is_none() && self.shells.is_empty();
+                let visible =
+                    !workspace.show_chat && self.primary.live.is_none() && self.shells.is_empty();
                 chat.console
                     .update(ui.ctx(), &workspace.browser, &workspace.master, visible);
             }
@@ -643,28 +649,42 @@ impl Window {
             if self.primary.live.is_none()
                 && self.shells.is_empty()
                 && let Some(chat) = &mut workspace.codex
+                && !workspace.show_chat
                 && chat.console.follows()
             {
                 chat.show_usage(ui);
-                chat.console.show(ui, &workspace.heading.detail);
+                chat.console
+                    .show(ui, &workspace.heading.detail, &workspace.master);
                 return;
+            }
+            // When the external program has no verified local screen, its
+            // history is the usable view. An explicit takeover stays available.
+            if workspace.master.elsewhere()
+                && !workspace.master.can_move_here()
+                && self.primary.live.is_none()
+                && self.shells.is_empty()
+            {
+                workspace.show_chat = true;
             }
             if workspace.show_chat
                 && let Some(chat) = &mut workspace.codex
             {
                 // A scheduled run has only what it said.
-                let scheduled = workspace.master.scheduled_run();
+                let can_return = chat::can_return(
+                    &workspace.master,
+                    self.primary.runs() || !self.shells.is_empty() || chat.original_ready(),
+                );
                 let words = workspace.message.as_deref();
                 let back = [(view::Look::Text, "Back to terminal", ())];
-                let back = back.into_iter().filter(|_| !scheduled);
-                if (!scheduled || words.is_some())
+                let back = back.into_iter().filter(|_| can_return);
+                if (can_return || words.is_some())
                     && notes::line(ui, Tone::Quiet, words.unwrap_or_default(), back).is_some()
                 {
                     workspace.show_chat = false;
                     self.wants_keys.want(ui.ctx());
                 }
                 chat.show(ui, &mut workspace.browser, &workspace.master);
-                if chat.take_open_terminal() && !scheduled {
+                if chat.take_open_terminal() && can_return {
                     workspace.show_chat = false;
                     self.wants_keys.want(ui.ctx());
                     ui.ctx().request_repaint();

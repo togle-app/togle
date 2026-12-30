@@ -100,7 +100,7 @@ pub(super) fn rows(
     let mut names = files.names(&home.join("session_index.jsonl"), names);
     let held = open::codex(home);
     let now = millis(std::time::SystemTime::now());
-    heads(records(home, &held, files), before, kept, |record| {
+    let mut rows: Vec<_> = heads(records(home, &held, files), before, kept, |record| {
         head(record, persons)
     })
     .into_iter()
@@ -108,11 +108,17 @@ pub(super) fn rows(
         let writer = held.contains(&record.thread);
         let (open, updated) = status::read(&record, head.window, writer, now);
         Row {
+            codex_fork: head.codex_fork,
             id: number(Provider::Codex, &profile.id, &record.thread),
             profile: profile.clone(),
-            title: names
-                .remove(&record.thread)
-                .map_or(head.title, |name| title(&name)),
+            title: if head.codex_fork {
+                // The index can carry the parent's name after the fork diverges.
+                title(&format!("Fork · {}", head.title))
+            } else {
+                names
+                    .remove(&record.thread)
+                    .map_or(head.title, |name| title(&name))
+            },
             home: home.to_owned(),
             file: record.path.strip_prefix(home).ok().map(Path::to_owned),
             thread: record.thread,
@@ -124,7 +130,15 @@ pub(super) fn rows(
             open,
         }
     })
-    .collect()
+    .collect();
+    let unnamed = |row: &Row| row.codex_fork && row.title == "Fork · Codex";
+    if rows.iter().filter(|row| unnamed(row)).take(2).count() > 1 {
+        for row in rows.iter_mut().filter(|row| unnamed(row)) {
+            row.title
+                .push_str(&format!(" ({})", &row.thread[row.thread.len() - 6..]));
+        }
+    }
+    rows
 }
 
 /// What a conversation that was open does now, and when it was written to.
@@ -149,6 +163,12 @@ pub(super) fn again(row: &Row, open: &open::Open) -> (Option<open::Open>, u64) {
     )
 }
 
+fn fork(meta: &Value) -> bool {
+    meta["forked_from_id"]
+        .as_str()
+        .is_some_and(|parent| legacy_claude::valid_thread(parent) && meta["id"] != parent)
+}
+
 /// Helpers and side chats belong to another conversation. In an account that
 /// Togle made, runs without a person are its own scheduled work.
 fn main_thread(meta: &Value, persons: bool) -> bool {
@@ -156,6 +176,7 @@ fn main_thread(meta: &Value, persons: bool) -> bool {
     (matches!(source, "cli" | "vscode")
         || persons && matches!(source, "exec" | "mcp" | "appServer" | "app_server"))
         && (meta["thread_source"].is_null() || meta["thread_source"] == "user")
+        && (meta["session_id"].is_null() || meta["session_id"] == meta["id"] || fork(meta))
 }
 
 fn head(record: &Record, persons: bool) -> Option<Head> {
@@ -172,27 +193,46 @@ fn head(record: &Record, persons: bool) -> Option<Head> {
         return None;
     }
     let folder = PathBuf::from(meta["cwd"].as_str()?);
+    let codex_fork = fork(meta);
+    let mut unnamed = false;
     let first = loop {
         line.clear();
         if lines.read_until(b'\n', &mut line).ok()? == 0 {
+            if unnamed {
+                break "Codex".to_owned();
+            }
             // Nobody asked anything yet.
             return None;
         }
         if let Ok(row) = serde_json::from_slice::<Value>(&line) {
-            if row["type"] == "event_msg"
-                && let Some(user) = super::pictures::user(
-                    &row["payload"],
-                    &record.thread,
-                    meta["history_mode"] == "paginated",
-                )
-            {
-                break if user.words.trim().is_empty() {
+            let owner = &row["payload"]["thread_id"];
+            if !owner.is_null() && *owner != record.thread {
+                continue;
+            }
+            if row["type"] != "event_msg" {
+                continue;
+            }
+            let request = super::pictures::user(
+                &row["payload"],
+                &record.thread,
+                meta["history_mode"] == "paginated",
+            )
+            .map(|user| {
+                if user.words.trim().is_empty() {
                     "Image".into()
                 } else {
                     user.words
-                };
-            }
-            if let Some(words) = codex_request(&row) {
+                }
+            })
+            .or_else(|| codex_request(&row));
+            if let Some(words) = request {
+                // Older forks can copy the parent's untagged opening request.
+                if codex_fork
+                    && (owner.is_null() || words == togle_session::collab::LEGACY_REMINDER)
+                {
+                    unnamed = true;
+                    continue;
+                }
                 break words;
             }
         }
@@ -206,7 +246,8 @@ fn head(record: &Record, persons: bool) -> Option<Head> {
             .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
             .and_then(|time| u64::try_from(time.timestamp_millis()).ok())
             .unwrap_or_default(),
-        window: meta["source"] == "vscode",
+        window: meta["source"] != "cli",
+        codex_fork,
         result: None,
     })
 }

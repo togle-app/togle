@@ -56,6 +56,7 @@ pub(super) fn rows(
     })
     .into_iter()
     .map(|(record, head)| Row {
+        codex_fork: false,
         id: number(Provider::Claude, &profile.id, &record.thread),
         profile: profile.clone(),
         open: running.get(&record.thread).cloned(),
@@ -245,6 +246,7 @@ fn head(record: &Record, running: bool) -> Option<Head> {
         created: start.created,
         continues,
         window: false,
+        codex_fork: false,
         result: running.then(|| result(end, &record.thread)).flatten(),
     })
 }

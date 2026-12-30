@@ -32,7 +32,10 @@ pub(crate) fn line<A>(
             .when(look == Look::Text, |el| el.ink(ink))
             .on(action)
     });
+    // Several notices can share this parent. Each flow needs its own
+    // widget tree even when it has the same button layout as its neighbor.
     let line = row()
+        .id(("session-notice", ui.next_auto_id()))
         .wide()
         .gap(10.)
         .pad((9., 17.))
@@ -62,3 +65,32 @@ pub(crate) fn below<A>(
 
 /// A line without anything to press.
 pub(crate) const NONE: [(Look, &str, ()); 0] = [];
+
+#[test]
+fn external_readonly_adjacent_notices_have_distinct_buttons() {
+    use eframe::egui::{CentralPanel, accesskit::Role};
+    let ctx = Context::default();
+    togle_native_terminal::theme::apply_desktop(&ctx);
+    ctx.enable_accesskit();
+    let output = ctx.run(Default::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            line(
+                ui,
+                Tone::Quiet,
+                "First",
+                [(Look::Text, "Back to terminal", ())],
+            );
+            line(ui, Tone::Warn, "Second", [(Look::Text, "Reconnect", ())]);
+        });
+    });
+    let update = output.platform_output.accesskit_update.unwrap();
+    let id = |label| {
+        update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+            .map(|(id, _)| *id)
+            .unwrap()
+    };
+    assert_ne!(id("Back to terminal"), id("Reconnect"));
+}

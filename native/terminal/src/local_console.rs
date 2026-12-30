@@ -42,6 +42,7 @@ pub(crate) struct LocalConsole {
     screen: Screen,
     ready: bool,
     failed: bool,
+    lost_connection: bool,
     history: u16,
     back: u16,
     /// The same for the screen that is here.
@@ -61,7 +62,7 @@ impl LocalConsole {
     }
 
     pub fn follows(&self) -> bool {
-        self.reader.is_some() && !self.failed && !self.released
+        self.reader.is_some() && self.ready()
     }
 
     pub fn unfinished(&self) -> bool {
@@ -101,10 +102,33 @@ impl LocalConsole {
         }
     }
 
+    pub fn can_retry(&self) -> bool {
+        self.failed && self.lost_connection && !self.released
+    }
+
+    fn lost(&mut self) {
+        // Failing to prove ownership on the first poll is a read-only
+        // conversation, not a broken connection.
+        self.lost_connection = self.ready;
+        self.detach();
+        self.failed = true;
+    }
+
+    fn eligible(session: &Session) -> bool {
+        session.outside == Some(togle_session::Outside::Terminal)
+            && session.agent_item()
+            && session.ended
+            && session
+                .cli
+                .as_ref()
+                .is_some_and(|cli| cli.provider == Provider::Codex)
+    }
+
     pub fn retry(&mut self, ui: &mut Ui) {
         let again = [(Style::Text, "Reconnect", ())];
         let words = "The connection to the original terminal ended.";
-        if self.failed && notes::line(ui, Tone::Warn, words, again).is_some() {
+        if self.can_retry() && notes::line(ui, Tone::Warn, words, again).is_some() {
+            self.lost_connection = false;
             self.failed = false;
             self.message = None;
             ui.ctx().request_repaint();
@@ -114,13 +138,7 @@ impl LocalConsole {
     /// A task checks liveness only. The actual console buffer is requested
     /// only while the user is on the terminal page.
     pub fn update(&mut self, ctx: &Context, client: &Client, session: &Session, screen: bool) {
-        let outside = session.elsewhere()
-            && session.agent_item()
-            && session.ended
-            && session
-                .cli
-                .as_ref()
-                .is_some_and(|cli| cli.provider == Provider::Codex);
+        let outside = Self::eligible(session);
         if self.session != session.id {
             *self = Self {
                 session: session.id,
@@ -133,6 +151,7 @@ impl LocalConsole {
                 self.detach();
             }
             self.failed = false;
+            self.lost_connection = false;
             return;
         }
         if self.failed {
@@ -183,10 +202,7 @@ impl LocalConsole {
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    self.detach();
-                    self.failed = true;
-                    self.message =
-                        Some("Lost the original terminal. Check it before sending again.".into());
+                    self.lost();
                     return;
                 }
             }
@@ -210,7 +226,7 @@ impl LocalConsole {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, title: &str) {
+    pub fn show(&mut self, ui: &mut Ui, title: &str, session: &Session) {
         if let Some(message) = &self.message {
             ui.label(message);
         }
@@ -253,7 +269,7 @@ impl LocalConsole {
         );
         if let Some(bar) = bar(rect) {
             let connection = Connection::Live {
-                state: SessionStatus::Idle,
+                state: SessionStatus::from_local(session),
                 says: None,
                 reads: false,
             };
@@ -315,4 +331,32 @@ fn detaching_keeps_an_unconfirmed_draft_without_leaving_the_keyboard_busy() {
     assert_eq!(console.draft, "unsaved");
     assert_eq!(console.files, [std::path::PathBuf::from("attached.png")]);
     assert!(console.message.is_some());
+}
+
+#[cfg(test)]
+#[test]
+fn external_readonly_reconnect_requires_a_previously_verified_terminal() {
+    use togle_session::Outside;
+    let mut session: Session = serde_json::from_value(serde_json::json!({
+        "id": 9, "pid": 0, "folder": ".", "ended": true,
+        "cli":{"id":"one", "name":"One", "provider":"codex"}
+    }))
+    .unwrap();
+    for place in [Outside::Window, Outside::Background, Outside::Saved] {
+        session.outside = Some(place);
+        assert!(!LocalConsole::eligible(&session));
+    }
+    session.outside = Some(Outside::Terminal);
+    assert!(LocalConsole::eligible(&session));
+    let mut console = LocalConsole::default();
+    console.lost();
+    assert!(!console.ready() && !console.can_retry() && console.message.is_none());
+    let mut previous = LocalConsole {
+        ready: true,
+        ..Default::default()
+    };
+    previous.lost();
+    assert!(!previous.ready() && previous.can_retry());
+    previous.lost();
+    assert!(!previous.can_retry());
 }

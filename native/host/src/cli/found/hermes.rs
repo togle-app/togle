@@ -83,6 +83,7 @@ fn read(home: &Path, profile: &AgentProfile) -> Result<Vec<Row>> {
                 .ok();
         }
         found.push(Row {
+            codex_fork: false,
             id: number(Provider::Hermes, &profile.id, &thread),
             profile: profile.clone(),
             title: title(if name.trim().is_empty() {

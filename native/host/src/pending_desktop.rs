@@ -125,7 +125,7 @@ pub(super) fn read(root: &Path, action: &Action) -> Option<Result<Reply>> {
     found::first_look(root, Duration::from_millis(1500));
     match action {
         Action::LocalConsole { .. } => Some(
-            found::console_for_input(root, id)
+            found::console_for_input(root, id, false)
                 .map(|(pid, created)| Reply::LocalConsole { pid, created })
                 .context("No single live terminal could be verified for this session."),
         ),
