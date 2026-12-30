@@ -227,7 +227,8 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
             ));
             assert!(
                 d.host.cli[&worker]
-                    .pending()
+                    .chat()
+                    .pending
                     .iter()
                     .any(|q| q.id == question)
             );
