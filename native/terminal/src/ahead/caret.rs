@@ -3,8 +3,7 @@
 //!
 //! Claude Code hides the cursor all the time and draws its own in inverse
 //! video. The hidden one stands somewhere else then. Codex and shells hide
-//! theirs only for a redraw, and it comes back where it was. Hermes starts
-//! with a hidden one in front of its placeholder.
+//! theirs only for a redraw, and it comes back where it was.
 use super::{
     DRAWS,
     spot::{Place, Spot, blank, end},
@@ -43,12 +42,7 @@ impl Caret {
         let there = |at: &At| at.0 < columns && at.1 < rows.len();
         let cursor = frame.cursor.map(|(x, y)| (usize::from(x), usize::from(y)));
         let mut place = Place::find(rows, cursor);
-        // Hermes shows it at the edge of its box while it draws the row.
-        let draws = |(x, y): At| {
-            let place = place.as_ref();
-            place.is_some_and(|place| place.rows().contains(&y) && x < place.left)
-        };
-        let shown = cursor.filter(there).filter(|at| !draws(*at));
+        let shown = cursor.filter(there);
         let at = if let Some(at) = shown {
             (self.cursor, self.hidden) = (Some(at), None);
             at

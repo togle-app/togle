@@ -80,6 +80,10 @@ pub struct ScreenView {
     /// The program takes clicks, although the wheel stays with whoever looks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clicks: Option<Wheel>,
+    /// The program fills the screen and puts each cell in its place itself. In
+    /// a narrower view its rows are cut and never broken.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fills: bool,
     #[serde(default, skip_serializing_if = "CursorShape::is_block")]
     pub cursor: CursorShape,
     #[serde(flatten)]

@@ -120,6 +120,10 @@ impl Turns {
         let behind = behind.max((self.last_output + WRITES).min(behind + WRITES_ON));
         let rested = behind.max(self.live.rests_until());
         let at = match typist {
+            // They see nothing yet.
+            _ if old.iter().any(|size| self.is_first(*size).is_some()) => {
+                behind.max(typed + READS_KEY)
+            }
             Some(size) if old.contains(&size) => (behind.max(typed + READS_KEY)).min(rested),
             Some(_) => rested,
             None => rested.max((typed + READER_UNTYPED).min(behind + HELD_UP)),

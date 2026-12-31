@@ -254,9 +254,7 @@ impl Place {
             let framed = Self::framed(rows, at);
             framed.or_else(|| Self::open(rows, last, at))
         });
-        around
-            .or_else(|| Self::edged(rows, last))
-            .or_else(|| Self::hermes(rows, last, cursor))
+        around.or_else(|| Self::edged(rows, last))
     }
 
     /// The letters of a row can stand in these cells.
@@ -440,48 +438,6 @@ impl Place {
         })
     }
 
-    ///  ─ ready │ gpt-5.4 │ 18s │ 1 session
-    ///  ❯ words
-    fn hermes(rows: &[Vec<Cell>], last: usize, cursor: Option<(usize, usize)>) -> Option<Self> {
-        let state =
-            |row: &Vec<Cell>| mark(row).is_some_and(|(_, mark)| mark == "─") && shows(row, "│");
-        let above = rows[..last].iter().rposition(state)?;
-        let row = &rows[above + 1];
-        let (start, mark) = mark(row)?;
-        let left = start + 2;
-        if !matches!(mark, "❯" | "$") || left >= row.len() {
-            return None;
-        }
-        // It writes a suggestion in the color of the state above. The cursor
-        // can cover the first letter.
-        let color = |cell: &Cell| cell.foreground;
-        let quiet = rows[above].iter().find(|cell| cell.text == "│").map(color);
-        let mut words = row[left..].iter().filter(|cell| !blank(cell)).skip(1);
-        let letter = Some(&row[start]).filter(|cell| cell.text == "❯");
-        let letter = letter.cloned().map(|mut letter| {
-            letter.style.flags = 0;
-            letter
-        });
-        // A new row can be empty below the last word.
-        let last = cursor.map_or(last, |(_, y)| last.max(y).min(rows.len() - 1));
-        Some(Self {
-            top: above + 1,
-            bottom: last + 1,
-            left,
-            right: row.len(),
-            mark: start,
-            head: 1,
-            sure: true,
-            private: false,
-            inserts: None,
-            opens: false,
-            shell: false,
-            hint: cursor.is_none() && words.next().map(color) == quiet,
-            letter,
-            cut: false,
-        })
-    }
-
     /// The only cell in inverse video. Claude Code hides the real cursor.
     fn drawn(&self, rows: &[Vec<Cell>]) -> Option<(usize, usize)> {
         let mut found = (self.top..self.bottom).flat_map(|y| {
@@ -599,11 +555,7 @@ impl Spot {
 
     fn boxed(rows: &[Vec<Cell>], place: Place, cursor: Option<(usize, usize)>) -> Self {
         let drawn = place.drawn(rows).filter(|_| cursor.is_none());
-        // Hermes hides the cursor while the placeholder fills an empty
-        // input box. The chevron marks where the first letter replaces it.
-        let at = cursor
-            .or(drawn)
-            .or_else(|| (place.hint && place.letter.is_some()).then_some((place.left, place.top)));
+        let at = cursor.or(drawn);
         let last = place.bottom - 1;
         let used = |y: usize| end(place.inside(&rows[y])).max(place.left);
         let (x, y) = at.unwrap_or_else(|| (used(last), last));

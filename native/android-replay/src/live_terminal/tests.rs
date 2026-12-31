@@ -1273,6 +1273,7 @@ fn the_host_says_who_takes_the_swipes() {
             back: 30,
             wheel,
             drawing: None,
+            fills: false,
         })
     };
     let at = place(Wheel::Mouse);

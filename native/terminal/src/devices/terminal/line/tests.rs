@@ -27,6 +27,7 @@ fn screen(cli: &Cli, (cols, rows): (u16, u16), history: u32, whole: bool) -> Pai
         ansi += "\x1b[?25h";
     }
     PairedTerminalScreen {
+        fills: false,
         cols,
         rows,
         history: history as u32,

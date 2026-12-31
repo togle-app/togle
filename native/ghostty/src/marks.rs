@@ -212,6 +212,7 @@ impl Terminal {
             marks,
             drawing: None,
             clicks: None,
+            fills: self.full_screen()?,
             packed: None,
         })
     }

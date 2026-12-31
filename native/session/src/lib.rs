@@ -3580,6 +3580,9 @@ pub struct PairedTerminalScreen {
     /// The program takes clicks, although the wheel stays with whoever looks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clicks: Option<Wheel>,
+    /// The program fills the screen, see `ScreenView`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fills: bool,
     pub ansi: String,
     #[serde(flatten)]
     pub marks: TerminalMarks,

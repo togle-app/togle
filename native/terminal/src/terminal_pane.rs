@@ -13,9 +13,7 @@ use crate::{
 use anyhow::Result;
 use eframe::egui::{self, Rect, Ui, vec2};
 pub(crate) use live::{Live, Order, connection_lost, host_changing};
-#[cfg(windows)]
-pub(crate) use screen::latest;
-pub(crate) use screen::{Files, Look, Screen, bar, latest_above};
+pub(crate) use screen::{Files, Look, Screen, bar, latest};
 use std::path::Path;
 use togle_native_terminal::{
     Frame, Terminal, canvas,
@@ -457,14 +455,17 @@ impl Pane {
             self.focus_on_open = focus && running;
             let words = opens.as_deref().unwrap_or("Opening the screen…");
             let words = says(&mut self.screen, words);
+            let room = self.screen.room_in(ui.available_rect_before_wrap(), &look);
             opening(&words).show(ui, Density::Desktop);
+            // As in any terminal, the program hears the size before it draws.
+            if look.fit && running {
+                self.resize_to(ui, room);
+            }
             return false;
         }
         let touched = self.screen.show(ui, &look);
         if look.fit && running && touched.rests {
-            let room = self.screen.program_room(touched.room);
-            let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(room));
-            self.resize(&mut grid);
+            self.resize_to(ui, touched.room);
         }
         if let Some(words) = &opens {
             let words = says(&mut self.screen, words);
@@ -523,6 +524,12 @@ impl Pane {
     }
 
     /// The program gets the size of its pane.
+    fn resize_to(&mut self, ui: &mut Ui, room: Rect) {
+        let room = self.screen.program_room(room);
+        let mut grid = ui.new_child(egui::UiBuilder::new().max_rect(room));
+        self.resize(&mut grid);
+    }
+
     fn resize(&mut self, ui: &mut Ui) {
         if let Some(live) = &mut self.live {
             let (cols, rows) = canvas::fit(ui, live.large());
@@ -582,7 +589,7 @@ impl Pane {
         let id = ui.id().with("terminal-latest");
         let away = self.live.as_ref().is_some_and(|live| live.history_rows > 0)
             || self.screen.scrolled_away();
-        if away && latest_above(ui, pane, id, self.screen.dock_height()) {
+        if away && latest(ui, pane, id) {
             if let Some(live) = &mut self.live {
                 live.history(0);
             }

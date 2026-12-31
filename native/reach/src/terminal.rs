@@ -106,6 +106,8 @@ pub struct TerminalPlace {
     /// Where the rows above it come from, see `ScreenView` of the session. The
     /// host wants to hear it again with each request for them.
     pub drawing: Option<u64>,
+    /// The program fills the screen, so none of its rows may break.
+    pub fills: bool,
 }
 
 #[derive(Deserialize)]
@@ -140,6 +142,8 @@ struct Frame {
     kept: Option<u64>,
     wheel: Option<togle_session::Wheel>,
     drawing: Option<u64>,
+    #[serde(default)]
+    fills: bool,
     #[serde(rename = "nativeYolo")]
     yolo: Option<TerminalYolo>,
     /// The host sends each new screen by itself.
@@ -175,6 +179,7 @@ impl Frame {
             back: self.history_rows,
             wheel: self.wheel?,
             drawing: self.drawing,
+            fills: self.fills,
         })
     }
 
@@ -1433,10 +1438,14 @@ mod tests {
             back: 30,
             wheel: Wheel::Mouse,
             drawing: None,
+            fills: false,
         };
         assert_eq!(sent.place(), Some(place));
         let own = frame(json!({"scrolled": 9, "kept": 4, "wheel": "history", "drawing": 7}));
         assert_eq!(own.place().unwrap().drawing, Some(7));
+        assert!(!own.place().unwrap().fills);
+        let fills = json!({"scrolled": 0, "kept": 0, "wheel": "mouse", "fills": true});
+        assert!(frame(fills).place().unwrap().fills);
         let newer = frame(json!({"scrolled": 9, "kept": 40, "wheel": "something_newer"}));
         let place = newer.place().unwrap();
         assert_eq!((place.kept, place.wheel), (9, Wheel::History));

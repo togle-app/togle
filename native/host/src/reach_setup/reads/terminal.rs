@@ -580,6 +580,7 @@ pub(super) fn response(frame: &Value) -> Result<Response> {
             wheel: Wheel::deserialize(&frame["wheel"]).unwrap_or_default(),
             drawing: frame["drawing"].as_u64(),
             clicks: Option::deserialize(&frame["clicks"]).unwrap_or_default(),
+            fills: frame["fills"] == true,
             ansi,
             marks: marks(frame),
         })

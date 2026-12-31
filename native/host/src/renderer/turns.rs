@@ -55,6 +55,10 @@ const WHEEL_QUIET_MS: u64 = 35;
 const GAP: usize = 10;
 /// A drawing of this age is still new.
 const NEW_FOR: Duration = Duration::from_millis(500);
+/// Whoever comes with a new size waits so long at most for a picture of their
+/// own. Until then they see nothing, or what they had before. This is less than
+/// anybody waits for an answer.
+const FIRST: Duration = Duration::from_millis(300);
 /// Someone who typed so lately comes before someone who reads.
 const READER_UNTYPED: Duration = Duration::from_millis(300);
 /// So many people can wait for a drawing at once.
@@ -197,6 +201,7 @@ impl DeviceDrawing {
             wheel: Wheel::History,
             clicks: None,
             drawing: Some(self.id),
+            fills: self.live_view.fills,
             cursor: self.live_view.cursor,
             marks,
             packed: None,
@@ -929,6 +934,10 @@ pub(crate) struct Turns {
     /// Those who begin to read wait here for a new drawing. A window that gives
     /// up asks again.
     late: Vec<Ask>,
+    /// Since when someone looks with a size that has no picture yet, and what
+    /// they asked for.
+    new: BTreeMap<(u16, u16), Instant>,
+    first: Vec<Ask>,
     last_tall_filled: BTreeMap<(u16, u16), usize>,
     /// How the tall drawing for each size began when it hid nothing.
     begins: BTreeMap<(u16, u16), Words>,
@@ -1042,6 +1051,8 @@ impl Turns {
             drawings: BTreeMap::new(),
             read: Vec::new(),
             late: Vec::new(),
+            new: BTreeMap::new(),
+            first: Vec::new(),
             last_tall_filled: BTreeMap::new(),
             begins: BTreeMap::new(),
             hands_off: false,
@@ -1157,6 +1168,9 @@ impl Turns {
         }
         // Someone alone scrolls in the program itself, as in any terminal.
         self.view_changed |= self.other_sizes.is_empty() != sizes.is_empty();
+        for size in sizes.iter().filter(|size| !self.other_sizes.contains(size)) {
+            self.new.insert(*size, Instant::now());
+        }
         self.other_sizes = sizes;
         self.forget_sizes();
     }
@@ -1176,6 +1190,33 @@ impl Turns {
         self.drawings.retain(|size, _| sizes.contains(size));
         self.last_tall_filled.retain(|size, _| sizes.contains(size));
         self.begins.retain(|size, _| sizes.contains(size));
+        self.new.retain(|size, _| sizes.contains(size));
+    }
+
+    /// Until when someone with this size waits for the first picture of their
+    /// own. The one of the main screen was made for other columns and rows.
+    fn first_until(&self, want: &Want) -> Option<Instant> {
+        let size = want.size.filter(|size| {
+            want.viewer && *size != self.main_size && want.drawing != Some(SHARED_LINES)
+        })?;
+        self.is_first(size)
+    }
+
+    fn is_first(&self, size: (u16, u16)) -> Option<Instant> {
+        let until = *self.new.get(&size)? + FIRST;
+        let waits = !self.drawings.contains_key(&size) && self.can_draw_now();
+        (waits && Instant::now() < until).then_some(until)
+    }
+
+    /// Answers whoever has their first picture now, or waited long enough.
+    fn answer_first(&mut self, ctx: &mut TurnContext<'_>) {
+        for ask in std::mem::take(&mut self.first) {
+            if self.first_until(&ask.want).is_some() {
+                self.first.push(ask);
+            } else {
+                self.answer(ask, true, ctx);
+            }
+        }
     }
 
     /// Hands out the picture once more if viewers have to hear of something
@@ -1217,6 +1258,8 @@ impl Turns {
         (self.clears, self.answered, self.steps) = (false, false, false);
         self.displaced = 0;
         self.drawings.clear();
+        let now = Instant::now();
+        self.new = self.other_sizes.iter().map(|size| (*size, now)).collect();
     }
 
     /// The program is one that draws again for each size.
@@ -1258,7 +1301,9 @@ impl Turns {
             // Nobody else may have looked since the program wrote something.
             let _ = ctx.live.current(ctx.main, *ctx.revision);
         }
-        if self.wants_new(&ask.want, ctx) && self.late.len() < WAITING {
+        if self.first_until(&ask.want).is_some() && self.first.len() < WAITING {
+            self.first.push(ask);
+        } else if self.wants_new(&ask.want, ctx) && self.late.len() < WAITING {
             self.late.push(ask);
         } else {
             self.answer(ask, held, ctx);
@@ -1272,6 +1317,7 @@ impl Turns {
     /// Answers whoever has their drawing now. The others stay at the end if
     /// there will be none.
     fn answer_late(&mut self, all: bool, ctx: &mut TurnContext<'_>) {
+        self.answer_first(ctx);
         for ask in std::mem::take(&mut self.late) {
             if all || !self.wants_new(&ask.want, ctx) {
                 self.answer(ask, true, ctx);
@@ -1462,8 +1508,10 @@ impl Turns {
         if !self.late.is_empty() && !gate_holding {
             return Some(Instant::now());
         }
+        let first = self.first.iter().map(|ask| self.first_until(&ask.want));
+        let first = first.map(|until| until.unwrap_or_else(Instant::now)).min();
         if gate_holding || !(self.repair || self.needs_turn(revision)) {
-            return None;
+            return first;
         }
         let silent_at = self.last_output + self.timings.silent;
         let rests_at = silent_at.max(self.calm_at().unwrap_or(silent_at));
@@ -1473,7 +1521,8 @@ impl Turns {
             self.timings.untyped,
             self.not_before,
         );
-        turn.into_iter().chain(self.live_at(revision)).min()
+        let turns = turn.into_iter().chain(self.live_at(revision));
+        turns.chain(first).min()
     }
 
     /// Someone typed or looks with another size since the last turn.
@@ -2367,6 +2416,15 @@ impl Turns {
             && self.not_before.is_none_or(|wait| now >= wait)
             && self.calm_at().is_none_or(|calm| now >= calm);
         let due = rests && (self.repair || self.needs_turn(*ctx.revision));
+        // Someone who sees nothing yet needs the live picture first. The rows
+        // further up take the program much longer.
+        let mut others = self.other_sizes.iter();
+        if others.any(|size| self.is_first(*size).is_some())
+            && self.live_at(*ctx.revision).is_some_and(|at| now >= at)
+        {
+            self.draw_live(ctx);
+            return;
+        }
         let sizes = self.late.iter().map(|ask| ask.want.size);
         let mut asked: Vec<_> = sizes.map(|size| size.unwrap_or(self.main_size)).collect();
         if asked.is_empty() {
@@ -3070,6 +3128,7 @@ import fcntl, os, select, struct, sys, termios, time, tty
 fd = sys.stdin.fileno()
 tty.setraw(fd)
 marks, misses, slow, stays, every, hides, titled = False, 0, 0, False, 5, 0, False
+tall = 0
 harm, mark, twice, rest, echoes = False, 0, False, None, False
 OPTIONS
 lines = [f"LINE {n:04d}" for n in range(1, count + 1)]
@@ -3100,6 +3159,9 @@ def draw():
     if stays and size()[1] < at[1]:
         up = max(0, len(lines) - first - size()[1] + 3)
     at = size()
+    if at[1] > 300:
+        # As the real ones: so many rows take it a while.
+        time.sleep(tall)
     face = rows()
     if twice:
         # As Agy: the first rows at once, and the others a little later.
@@ -3747,6 +3809,120 @@ while True:
         let (page, lines) = look(&process, phone, 10, drawing)?;
         assert_eq!((page.history_rows, lines.len()), (10, 28));
         assert!(page.kept > Some(60) && in_order(&lines), "{lines:?}");
+        assert!(page.view.unwrap().fills);
+        let _ = process.stop();
+        Ok(())
+    }
+
+    /// The picture of another screen would be too wide or cut off. Nobody gets
+    /// it, not even for a moment.
+    #[cfg(unix)]
+    #[test]
+    fn whoever_comes_sees_only_a_picture_of_their_own() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        for works in [false, true] {
+            let mut process = agent(100, "marks = True\ntall = 0.25")?;
+            thread::sleep(Duration::from_millis(400));
+            if works {
+                process.send(b"W".to_vec())?;
+                thread::sleep(Duration::from_millis(100));
+            }
+            for size in [(46, 28), (105, 30), (89, 32), (47, 28)] {
+                // The first one comes while everything rests. Later someone
+                // types on the PC.
+                if size.0 != 46 {
+                    process.send(b"N".to_vec())?;
+                }
+                process.set_other_sizes(vec![size]);
+                let start = Instant::now();
+                let (cols, lines) = live(&process, Some(size))?;
+                let waits = start.elapsed();
+                assert_eq!(cols, usize::from(size.0), "{works} {waits:?}");
+                assert!(!lines.is_empty() && in_order(&lines), "{lines:?}");
+            }
+            let _ = process.stop();
+        }
+        Ok(())
+    }
+
+    /// A shell starts an agent while a phone looks. The first screen of the
+    /// agent was made for the PC, and the phone waits for its own.
+    #[cfg(unix)]
+    #[test]
+    fn nobody_sees_the_first_screen_that_was_made_for_the_pc() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        let script = AGENT.replace(
+            "OPTIONS",
+            r#"count = 100
+marks = True
+print("shell", flush=True)
+sys.stdin.buffer.raw.read(1)"#,
+        );
+        let mut process = spawn_python(&script, TurnTimings::default())?;
+        process.resize(190, 45)?;
+        let phone = Some((46, 28));
+        process.set_other_sizes(vec![(46, 28)]);
+        let start = Instant::now();
+        while plain_rows(&live_frame(&process, phone)?)[0] != "shell" {
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(5), "no shell");
+            thread::sleep(Duration::from_millis(10));
+        }
+        // It looks for a while already.
+        thread::sleep(FIRST + Duration::from_millis(100));
+        process.send(b"g".to_vec())?;
+        let start = Instant::now();
+        loop {
+            let want = Want {
+                size: phone,
+                ..Want::default()
+            };
+            let mut screen = process.screen_read().unwrap().show(want, true)?;
+            let frame = screen.picture()?.context("a picture")?;
+            if screen.view.unwrap().fills {
+                assert_eq!(frame.rows[0].len(), 46, "{:?}", start.elapsed());
+                if !numbers(&frame).is_empty() {
+                    break;
+                }
+            }
+            anyhow::ensure!(start.elapsed() < Duration::from_secs(5), "no agent");
+        }
+        let _ = process.stop();
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn live_frame(process: &crate::process::Process, size: Option<(u16, u16)>) -> Result<Frame> {
+        let want = Want {
+            size,
+            ..Want::default()
+        };
+        let mut screen = process.screen_read().unwrap().show(want, true)?;
+        screen.picture()?.context("a picture")
+    }
+
+    /// Nobody waits long for a program that never draws again. The picture says
+    /// that its rows belong together as they are.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ignores_the_new_size_holds_nobody_up() -> Result<()> {
+        if !has_library() {
+            return Ok(());
+        }
+        let mut process = agent(100, "misses = 99")?;
+        process.set_other_sizes(vec![(46, 28)]);
+        let start = Instant::now();
+        let (screen, _) = look(&process, Some((46, 28)), 0, None)?;
+        let waits = start.elapsed();
+        assert!(waits < FIRST * 5, "{waits:?}");
+        let view = screen.view.unwrap();
+        assert!(view.fills);
+        let again = Instant::now();
+        assert_eq!(live(&process, Some((46, 28)))?.0, 190);
+        assert!(again.elapsed() < FIRST * 5);
         let _ = process.stop();
         Ok(())
     }

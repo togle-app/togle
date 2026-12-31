@@ -2,7 +2,6 @@
 //! one. It draws, marks and scrolls, and collects what a person types, pastes
 //! and drops on it. The pane around it decides where that goes.
 mod composed;
-mod dock;
 mod find;
 mod motion;
 mod pointer;
@@ -106,8 +105,6 @@ pub(crate) struct Screen {
     turning: Turning,
     fitting: Fitting,
     viewport: viewport::Viewport,
-    dock: dock::Dock,
-    dock_height: f32,
     frame_seq: u64,
     /// Last displayed reflowed grid `(cols, frame_seq, frame, wrapped_rows)`.
     displayed: Option<(usize, u64, Frame, Vec<u16>)>,
@@ -262,10 +259,6 @@ impl Screen {
 
     pub fn jump_to_latest(&mut self) {
         self.viewport.jump_to_latest();
-    }
-
-    pub fn dock_height(&self) -> f32 {
-        self.dock_height
     }
 
     pub fn note(&mut self, title: &str, text: impl Into<String>) {
@@ -430,12 +423,28 @@ impl Screen {
         }
     }
 
+    /// The room for the letters in this pane, also before there are any.
+    pub(super) fn room_in(&self, pane: Rect, look: &Look<'_>) -> Rect {
+        let mut room = pane;
+        if look.fit || look.files.is_some() {
+            room.max.y -= foot(pane);
+        }
+        if look.fit {
+            room.max.x -= TRACK;
+        }
+        // A small pane needs its room for the letters.
+        let pad = self.pad.min(room.size() / 6.);
+        room.min += pad;
+        room.max.x = room.max.x.min(pane.right() - pad.x);
+        room.max.y -= pad.y;
+        room
+    }
+
     pub fn show(&mut self, ui: &mut Ui, look: &Look<'_>) -> Touched {
         self.show_with_preview(ui, look, &[])
     }
 
     pub fn show_with_preview(&mut self, ui: &mut Ui, look: &Look<'_>, typed: &[usize]) -> Touched {
-        self.dock_height = 0.;
         let pane = ui.available_rect_before_wrap();
         // A sibling can draw later in this frame. Release the previous
         // grid on press so its CLI cannot receive Ctrl+C during a drag
@@ -470,11 +479,8 @@ impl Screen {
         }
         track.min.x = room.right();
         let around = track.with_min_x(pane.left());
-        // A small pane needs its room for the letters.
         let pad = self.pad.min(room.size() / 6.);
-        room.min += pad;
-        room.max.x = room.max.x.min(pane.right() - pad.x);
-        room.max.y -= pad.y;
+        let mut room = self.room_in(pane, look);
         let rests = self.rests(ui, room);
         // The search takes its line from the screen. The program keeps its
         // size, so opening the search never makes it draw everything anew.
@@ -485,8 +491,6 @@ impl Screen {
         let mut horizontal = None;
         let mut place = room;
         let mut reflowed: Option<(canvas::Reflow, TerminalMarks)> = None;
-        let mut dock_composited: Option<(Frame, TerminalMarks, usize)> = None;
-        let mut cell_size: Option<Vec2> = None;
         let mut displayed_dims: Option<(u32, u32)> = None;
         if shared && let Some(frame) = &self.frame {
             let cell = canvas::desktop_cell(ui);
@@ -496,7 +500,9 @@ impl Screen {
                 .find
                 .as_ref()
                 .and_then(|find| find.at(frame, &self.view, look.shown));
-            if source_cols > across {
+            // A program that fills the screen draws for one size. What has no
+            // room is cut off, as in any terminal.
+            if source_cols > across && !self.view.fills {
                 let source = match &self.find {
                     Some(find) => find.marked(frame, &self.view, look.shown),
                     None => std::borrow::Cow::Borrowed(frame),
@@ -563,29 +569,6 @@ impl Screen {
             }
             place = room.translate(-self.viewport.offset(cell));
             track.max.y = track.bottom().min(room.bottom() + pad.y);
-            let (active_frame, active_marks) = match &reflowed {
-                Some((reflow, marks)) => (&reflow.frame, marks),
-                None => (frame, &self.view.marks),
-            };
-            if look.shown == 0 && self.view.wheel.is_history() && self.find.is_none() {
-                self.dock.capture(active_frame, active_marks);
-            } else if !self.view.wheel.is_history() && look.shown == 0 {
-                self.dock.clear();
-            }
-            if (look.shown > 0 || self.viewport.scrolled_away()) && self.find.is_none() {
-                let down = ((room.height() / cell.y).floor() as usize).max(1);
-                let vis_top = self.viewport.top as usize;
-                let vis_rows = down.min(active_frame.rows.len().saturating_sub(vis_top));
-                if let Some((comp_frame, comp_marks, dock_start)) =
-                    self.dock
-                        .composite(active_frame, active_marks, vis_top, vis_rows)
-                {
-                    let dock_top = room.top() + dock_start.saturating_sub(vis_top) as f32 * cell.y;
-                    self.dock_height = (pane.bottom() - foot - dock_top).max(0.);
-                    dock_composited = Some((comp_frame, comp_marks, dock_start));
-                    cell_size = Some(cell);
-                }
-            }
         } else if whole && let Some(frame) = &self.frame {
             if self.displayed.take().is_some() {
                 self.selection.clear();
@@ -614,25 +597,7 @@ impl Screen {
                 .clicked_by(egui::PointerButton::Primary);
         let mut screen = ui.new_child(UiBuilder::new().max_rect(place));
         screen.set_clip_rect(room.intersect(ui.clip_rect()));
-        let mut touched = self.grid(
-            &mut screen,
-            room,
-            look,
-            whole,
-            typed,
-            reflowed.as_ref(),
-            dock_composited.as_ref().map(|(f, m, _)| (f, m)),
-        );
-        if let (Some((_, _, dock_start)), Some(cell)) = (&dock_composited, cell_size)
-            && touched.response.clicked_by(egui::PointerButton::Primary)
-            && let Some(pos) = touched.response.interact_pointer_pos()
-            && ((pos.y - touched.response.rect.min.y) / cell.y).floor() >= *dock_start as f32
-        {
-            touched.scroll = -(look.back as i32);
-            self.viewport.jump_to_latest();
-            touched.response.request_focus();
-            ui.ctx().request_repaint();
-        }
+        let mut touched = self.grid(&mut screen, room, look, whole, typed, reflowed.as_ref());
         if !touched.words.is_empty() {
             self.viewport.follow_cursor();
         }
@@ -768,7 +733,6 @@ impl Screen {
         rests
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn grid(
         &mut self,
         ui: &mut Ui,
@@ -777,7 +741,6 @@ impl Screen {
         whole: bool,
         typed: &[usize],
         reflowed: Option<&(canvas::Reflow, TerminalMarks)>,
-        composited: Option<(&Frame, &TerminalMarks)>,
     ) -> Touched {
         let blank = Frame {
             rows: Vec::new(),
@@ -792,9 +755,7 @@ impl Screen {
         });
         let typed: Vec<usize> = typed.collect();
         let (shown, marks): (std::borrow::Cow<'_, Frame>, &TerminalMarks) =
-            if let Some((comp_frame, comp_marks)) = composited {
-                (std::borrow::Cow::Borrowed(comp_frame), comp_marks)
-            } else if let Some((reflow, marks)) = reflowed {
+            if let Some((reflow, marks)) = reflowed {
                 (std::borrow::Cow::Borrowed(&reflow.frame), marks)
             } else {
                 let shown = match &self.find {
@@ -1630,19 +1591,13 @@ fn answers_there(link: &str) -> bool {
 }
 
 /// Stands over the last rows of a screen that looks back.
-#[cfg(windows)]
 pub(crate) fn latest(ui: &mut Ui, pane: Rect, id: Id) -> bool {
-    latest_above(ui, pane, id, 0.)
-}
-
-/// Stands above any pinned prompt dock at the bottom of the screen.
-pub(crate) fn latest_above(ui: &mut Ui, pane: Rect, id: Id, above: f32) -> bool {
     const LABEL: &str = "Jump to latest";
     let colors = palette(ui.visuals());
     let font = egui::FontId::proportional(12.);
     let words = ui.painter().layout_no_wrap(LABEL.into(), font, colors.ink);
     let size = words.size() + vec2(20., 10.);
-    let corner = pane.right_bottom() - vec2(12., FOOT + 8. + above);
+    let corner = pane.right_bottom() - vec2(12., FOOT + 8.);
     let place = Align2::RIGHT_BOTTOM.anchor_size(corner, size);
     let press = ui.interact(place, id, Sense::click());
     press.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, LABEL));
@@ -1886,6 +1841,15 @@ mod tests {
 
         fn letters(&self) -> f32 {
             TerminalLook::of(&self.ctx).size(Density::Desktop)
+        }
+
+        /// The words of the last frame, one shape after the other.
+        fn drawn(&self) -> String {
+            let words = self.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            });
+            words.collect::<Vec<_>>().join("\n")
         }
     }
 
@@ -3672,163 +3636,90 @@ mod tests {
         assert!(!fresh.screen.scrolled_away());
     }
 
+    /// An input box between two rules has no place of its own. It moves with
+    /// the rows around it, as in any terminal.
     #[test]
-    fn scrolling_up_pins_the_bottom_prompt_dock_and_clicking_it_returns_to_latest() {
-        let mut stage = Stage::new(Wheel::History);
-        stage.window = vec2(520., 340.);
-        let blank = Cell {
-            text: " ".into(),
-            foreground: Rgb(230, 230, 230),
-            background: Rgb(20, 20, 20),
-            selected: false,
-            style: Default::default(),
-        };
-        let make = |lines: &[String], cols: usize, cursor: Option<(u16, u16)>| Frame {
-            rows: lines
-                .iter()
-                .map(|line| {
-                    let mut row = vec![blank.clone(); cols];
-                    for (i, ch) in line.chars().enumerate().take(cols) {
-                        row[i].text = ch.to_string();
-                    }
-                    row
-                })
-                .collect(),
-            background: Rgb(20, 20, 20),
-            cursor,
-        };
-        let rule = "─".repeat(40);
-        let mut live_lines: Vec<String> = (0..10).map(|i| format!("output {i}")).collect();
-        live_lines.extend([
-            rule,
-            "> ask agy".into(),
-            "─".repeat(40),
-            "? for shortcuts".into(),
-        ]);
-        stage.shows(make(&live_lines, 40, Some((9, 11))));
-        stage.frame(&LOOK, vec![]);
-        assert_eq!(stage.screen.dock.height(), 4);
-        assert_eq!(stage.screen.dock_height(), 0.);
-
-        let hist_lines: Vec<String> = (0..14).map(|i| format!("hist {i}")).collect();
-        stage.shows(make(&hist_lines, 40, None));
-        let scrolled = Look {
-            back: 10,
-            shown: 10,
-            above: Some(100),
-            ..LOOK
-        };
-        let touched = stage.frame(&scrolled, vec![]);
-        assert!(stage.screen.dock_height() > 0.);
-        let drawn: String = stage
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(drawn.contains("hist 0"));
-        assert!(drawn.contains("> ask agy"));
-        assert!(drawn.contains("? for shortcuts"));
-        assert!(!drawn.contains("hist 13"));
-
-        let click_at = pos2(
-            touched.response.rect.center().x,
-            touched.response.rect.bottom() - 2.,
-        );
-        let press = Event::PointerButton {
-            pos: click_at,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        };
-        let release = Event::PointerButton {
-            pos: click_at,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        };
-        stage.frame(&scrolled, vec![Event::PointerMoved(click_at), press]);
-        let clicked = stage.frame(&scrolled, vec![release]);
-        assert_eq!(clicked.scroll, -10);
-        assert!(!stage.screen.scrolled_away());
-    }
-
-    #[test]
-    fn scrolling_up_in_reflowed_multi_device_viewport_keeps_prompt_dock_pinned() {
+    fn every_row_scrolls_and_none_stays_behind() {
         let mut stage = Stage::new(Wheel::History);
         stage.window = vec2(320., 220.);
+        let rule = "─".repeat(80);
+        let mut lines: Vec<String> = (0..20).map(|line| format!("line {line}.")).collect();
+        lines.extend([rule.clone(), "> words".into(), rule, "a state".into()]);
+        let frame = lines_of(&lines, 80, Some((7, 21)));
+        let look = Look { away: true, ..LOOK };
+        for fills in [false, true] {
+            stage.shows(frame.clone());
+            stage.screen.view.fills = fills;
+            stage.frame(&look, vec![]);
+            assert!(stage.drawn().contains("> words") && stage.drawn().contains("a state"));
+            assert!(!stage.drawn().contains("line 2."));
+            let up = |lines| Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0., lines),
+                modifiers: Modifiers::NONE,
+            };
+            let middle = Event::PointerMoved(pos2(160., 90.));
+            stage.frame(&look, vec![middle, up(30.)]);
+            let up = stage.frame(&look, vec![]);
+            assert!(stage.screen.scrolled_away());
+            assert!(stage.drawn().contains("line 2."));
+            assert!(!stage.drawn().contains("> words") && !stage.drawn().contains("a state"));
+            // A press on the last rows is only a press.
+            let at = pos2(up.room.center().x, up.room.bottom() - 2.);
+            stage.frame(&look, vec![Event::PointerMoved(at), button(at, true)]);
+            stage.frame(&look, vec![button(at, false)]);
+            assert!(stage.screen.scrolled_away());
+            stage.screen.jump_to_latest();
+        }
+    }
+
+    /// A line of the output breaks at the edge. A program that fills the
+    /// screen has its own rows, and none of them breaks.
+    #[test]
+    fn a_wide_line_breaks_and_a_program_that_fills_the_screen_is_cut() {
+        let mut stage = Stage::new(Wheel::History);
+        stage.window = vec2(320., 220.);
+        let look = Look { away: true, ..LOOK };
+        let long: String = ('a'..='z').cycle().take(80).collect();
+        let frame = lines_of(&[long.clone(), "end".into()], 80, None);
+        let (cell, across) = (vec2(8., 15.), |room: Rect| (room.width() / 8.) as usize);
+        for fills in [false, true] {
+            stage.shows(frame.clone());
+            stage.screen.view.fills = fills;
+            let shown = stage.frame(&look, vec![]);
+            let rows = (shown.response.rect.height() / cell.y).round() as usize;
+            let columns = (shown.response.rect.width() / cell.x).round() as usize;
+            let bar = stage.screen.viewport.right > 0;
+            if fills {
+                assert_eq!((columns, rows, bar), (80, 2, true));
+            } else {
+                let across = across(shown.room);
+                assert_eq!((columns, bar), (across, false));
+                assert_eq!(rows, 80usize.div_ceil(across) + 1);
+                assert!(stage.drawn().contains(&long[..across]));
+            }
+        }
+    }
+
+    fn lines_of(lines: &[String], columns: usize, cursor: Option<(u16, u16)>) -> Frame {
         let blank = Cell {
-            text: " ".into(),
+            text: String::new(),
             foreground: Rgb(230, 230, 230),
             background: Rgb(20, 20, 20),
             selected: false,
             style: Default::default(),
         };
-        let rule = "─".repeat(80);
-        let mut lines: Vec<String> = (0..20).map(|i| format!("line {i}")).collect();
-        lines.extend([rule.clone(), "> multi".into(), rule, "esc to cancel".into()]);
-        let frame = Frame {
-            rows: lines
-                .iter()
-                .map(|line| {
-                    let mut row = vec![blank.clone(); 80];
-                    for (i, ch) in line.chars().enumerate().take(80) {
-                        row[i].text = ch.to_string();
-                    }
-                    row
-                })
-                .collect(),
+        let row = |line: &String| {
+            let mut row = vec![blank.clone(); columns];
+            for (cell, letter) in row.iter_mut().zip(line.chars()) {
+                cell.text = letter.into();
+            }
+            row
+        };
+        Frame {
+            rows: lines.iter().map(row).collect(),
             background: Rgb(20, 20, 20),
-            cursor: Some((7, 21)),
-        };
-        stage.shows(frame);
-        let away = Look { away: true, ..LOOK };
-        stage.frame(&away, vec![]);
-        assert!(stage.screen.displayed.is_some());
-        assert!(stage.screen.viewport.bottom > 0);
-        assert_eq!(stage.screen.dock.height(), 4);
-        assert_eq!(stage.screen.dock_height(), 0.);
-
-        let up = Event::MouseWheel {
-            unit: MouseWheelUnit::Line,
-            delta: vec2(0., 2.),
-            modifiers: Modifiers::NONE,
-        };
-        stage.frame(&away, vec![up]);
-        let scrolled = stage.frame(&away, vec![]);
-        assert!(stage.screen.scrolled_away());
-        assert!(stage.screen.dock_height() > 0.);
-        let drawn: String = stage
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.text()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(drawn.contains("> multi"));
-        assert!(drawn.contains("esc to cancel"));
-
-        let click_at = pos2(scrolled.room.center().x, scrolled.room.bottom() - 2.);
-        let press = Event::PointerButton {
-            pos: click_at,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        };
-        let release = Event::PointerButton {
-            pos: click_at,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        };
-        stage.frame(&away, vec![Event::PointerMoved(click_at), press]);
-        stage.frame(&away, vec![release]);
-        assert!(!stage.screen.scrolled_away());
-        assert_eq!(stage.screen.viewport.top, stage.screen.viewport.bottom);
+            cursor,
+        }
     }
 }

@@ -60,6 +60,8 @@ struct Fitted {
     page: Reflow,
     /// The row where each line begins, and the one after the last line.
     starts: Vec<usize>,
+    /// Its rows are cut, and none breaks.
+    cut: bool,
 }
 
 /// The only cells drawn locally while the host is catching up. Keeping
@@ -91,12 +93,25 @@ impl Default for Fitted {
         Self {
             page: Reflow::empty(Rgb::default()),
             starts: vec![0],
+            cut: false,
         }
     }
 }
 
 impl Fitted {
-    fn new(live: &Frame, marks: &TerminalMarks, columns: usize, preview: Option<&Preview>) -> Self {
+    /// `fills` says that the program draws every row itself, so none breaks.
+    fn new(
+        live: &Frame,
+        marks: &TerminalMarks,
+        room: usize,
+        fills: bool,
+        preview: Option<&Preview>,
+    ) -> Self {
+        let cut = fills && columns(live) > room;
+        let show = |frame: &Frame| match cut {
+            true => Reflow::cut(frame, room),
+            false => Reflow::fit_marked(frame, marks, room),
+        };
         let page = if let Some(edit) = preview {
             let mut edited = live.clone();
             for (row, cells) in &edit.rows {
@@ -105,9 +120,9 @@ impl Fitted {
                 }
             }
             edited.cursor = edit.cursor;
-            Reflow::fit_marked(&edited, marks, columns)
+            show(&edited)
         } else {
-            Reflow::fit_marked(live, marks, columns)
+            show(live)
         };
         let ends = page.parts.iter().enumerate();
         let ends = ends.filter(|(_, part)| !part.continued);
@@ -115,6 +130,7 @@ impl Fitted {
         Self {
             starts: starts.collect(),
             page,
+            cut,
         }
     }
 
@@ -143,7 +159,9 @@ impl Fitted {
         cursor: Option<(u16, u16)>,
         columns: usize,
     ) -> bool {
-        if self.page.source_line_count > 0 && self.starts.len() != self.page.source_line_count + 1 {
+        let joined =
+            self.page.source_line_count > 0 && self.starts.len() != self.page.source_line_count + 1;
+        if joined || self.cut {
             return false;
         }
         let Some(&[start, end]) = self.starts.get(row..row + 2) else {
@@ -173,12 +191,8 @@ impl Fitted {
             return false;
         }
         let mut next_origins = next.origins;
-        for orig_row in &mut next_origins {
-            for cell in orig_row {
-                if let Some((sx, _)) = cell {
-                    *cell = Some((*sx, row as u16));
-                }
-            }
+        for (_, line) in next_origins.iter_mut().flatten().flatten() {
+            *line = row as u16;
         }
         let next_source_rows = vec![row as u16; next.parts.len()];
         let count = next.parts.len();
@@ -189,10 +203,6 @@ impl Fitted {
         self.page.frame.rows.splice(start..end, next.frame.rows);
         self.page.parts.splice(start..end, next.parts);
         self.page.origins.splice(start..end, next_origins);
-        self.page.wrapped_out.splice(start..end, next.wrapped_out);
-        self.page
-            .joined_with_space
-            .splice(start..end, next.joined_with_space);
         self.page.source_rows.splice(start..end, next_source_rows);
         if count != end - start {
             for index in &mut self.starts[row + 1..] {
@@ -438,8 +448,6 @@ impl Page {
                     view.page.frame.rows[index].clone_from(&fitted.frame.rows[from]);
                     view.page.parts[index] = fitted.parts[from];
                     view.page.origins[index].clone_from(&fitted.origins[from]);
-                    view.page.wrapped_out[index] = fitted.wrapped_out[from];
-                    view.page.joined_with_space[index] = fitted.joined_with_space[from];
                     view.page.source_rows[index] = fitted.source_rows[from];
                     if let Some((x, _)) =
                         fitted.frame.cursor.filter(|(_, y)| usize::from(*y) == from)
@@ -519,7 +527,9 @@ impl Page {
     fn wrapped(&self) -> Fitted {
         match &self.live {
             Some(live) if self.room.columns > 0 => {
-                Fitted::new(live, &self.marks, self.room.columns, self.preview.as_ref())
+                let fills = self.place.is_some_and(|place| place.fills);
+                let columns = self.room.columns;
+                Fitted::new(live, &self.marks, columns, fills, self.preview.as_ref())
             }
             _ => Fitted::default(),
         }
@@ -795,9 +805,6 @@ impl Page {
                 page.parts.push(view.page.parts[from]);
                 page.origins
                     .push(std::mem::take(&mut view.page.origins[from]));
-                page.wrapped_out.push(view.page.wrapped_out[from]);
-                page.joined_with_space
-                    .push(view.page.joined_with_space[from]);
                 page.source_rows.push(view.page.source_rows[from]);
                 rows.push(row);
                 from += 1;
@@ -805,48 +812,41 @@ impl Page {
                 continue;
             }
             next = self.below(row);
-            let (cells, part, origins, wrapped, jws, src_row) =
-                match row.line.checked_sub(self.first_live()) {
-                    Some(y) => {
-                        let index = self.fitted.starts[y as usize] + row.part;
-                        let cursor = live.frame.cursor;
-                        if let Some((x, _)) = cursor.filter(|(_, y)| usize::from(*y) == index) {
-                            page.frame.cursor = Some((x, rows.len() as u16));
-                        }
-                        (
-                            live.frame.rows[index].clone(),
-                            live.parts[index],
-                            live.origins
-                                .get(index)
-                                .cloned()
-                                .unwrap_or_else(|| vec![None; columns]),
-                            live.wrapped_out.get(index).copied().unwrap_or(false),
-                            live.joined_with_space.get(index).copied().unwrap_or(false),
-                            live.source_rows.get(index).copied().unwrap_or(0),
-                        )
+            let (cells, part, origins, source) = match row.line.checked_sub(self.first_live()) {
+                Some(y) => {
+                    let index = self.fitted.starts[y as usize] + row.part;
+                    let cursor = live.frame.cursor;
+                    if let Some((x, _)) = cursor.filter(|(_, y)| usize::from(*y) == index) {
+                        page.frame.cursor = Some((x, rows.len() as u16));
                     }
-                    None => {
-                        if line.0 != Some(row.line) {
-                            let cells = self.lines.cells(row.line).unwrap_or_default();
-                            line = (Some(row.line), cells, self.lines.parts(row.line, columns));
-                        }
-                        let part = line.2.get(row.part).copied().unwrap_or_default();
-                        (
-                            part.cells(&line.1, columns, background),
-                            part,
-                            vec![None; columns],
-                            part.continued,
-                            false,
-                            0,
-                        )
+                    (
+                        live.frame.rows[index].clone(),
+                        live.parts[index],
+                        live.origins
+                            .get(index)
+                            .cloned()
+                            .unwrap_or_else(|| vec![None; columns]),
+                        live.source_rows.get(index).copied().unwrap_or(0),
+                    )
+                }
+                None => {
+                    if line.0 != Some(row.line) {
+                        let cells = self.lines.cells(row.line).unwrap_or_default();
+                        line = (Some(row.line), cells, self.lines.parts(row.line, columns));
                     }
-                };
+                    let part = line.2.get(row.part).copied().unwrap_or_default();
+                    (
+                        part.cells(&line.1, columns, background),
+                        part,
+                        vec![None; columns],
+                        0,
+                    )
+                }
+            };
             page.frame.rows.push(cells);
             page.parts.push(part);
             page.origins.push(origins);
-            page.wrapped_out.push(wrapped);
-            page.joined_with_space.push(jws);
-            page.source_rows.push(src_row);
+            page.source_rows.push(source);
             rows.push(row);
         }
         (rows, page)

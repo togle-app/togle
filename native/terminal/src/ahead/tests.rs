@@ -226,13 +226,11 @@ impl Desk {
 
 #[test]
 fn a_letter_shows_at_once_in_the_empty_box_of_an_agent() {
-    let hermes = |words: &str| screen(&[" ─ ready │ gpt-5.4 │ 18s", &format!(" ❯ {words}")], false);
     for (empty, row) in [
         (claude("|"), "❯ "),
         (claude("|{Try \"fix the tests\"}"), "❯ "),
         (codex("|"), "› "),
         (codex("|{Ask Codex to do anything}"), "› "),
-        (hermes("|"), " ❯ "),
     ] {
         let mut desk = Desk::new(empty);
         assert_eq!(desk.types("h"), format!("{row}h|"));

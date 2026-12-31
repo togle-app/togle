@@ -74,6 +74,8 @@ pub(crate) struct Live {
     kept: Option<u64>,
     /// The size that this pane asked for.
     pub(crate) grid: Option<(u16, u16)>,
+    /// Since when it could ask for the first picture.
+    unsized_since: Option<Instant>,
     /// The size of the last screen.
     shown: Option<(u16, u16)>,
     pub(crate) input: Option<u64>,
@@ -114,6 +116,7 @@ impl Live {
             resize_retry: None,
             kept: None,
             grid: None,
+            unsized_since: None,
             shown: None,
             input: None,
             typed: None,
@@ -183,6 +186,20 @@ impl Live {
         self.watch.is_some()
     }
 
+    /// The host makes the first picture for the size of this pane, which the
+    /// pane tells once it has its place. One without a size waits only a moment.
+    fn waits_for_size(&mut self) -> bool {
+        const MOST: Duration = Duration::from_millis(60);
+        let first = self.host_screen && self.revision.is_none() && self.shown.is_none();
+        if !first || self.grid.is_some() || self.handed_back {
+            return false;
+        }
+        self.unsized_since
+            .get_or_insert_with(Instant::now)
+            .elapsed()
+            < MOST
+    }
+
     /// Returns the screen when it changed.
     pub(super) fn refresh(
         &mut self,
@@ -190,6 +207,10 @@ impl Live {
         ctx: &egui::Context,
     ) -> Result<Option<Frame>> {
         if self.ended && (!self.host_screen || self.revision.is_some()) {
+            return Ok(None);
+        }
+        if self.waits_for_size() {
+            after(ctx, Duration::from_millis(5));
             return Ok(None);
         }
         if self.host_screen {
@@ -335,7 +356,7 @@ impl Live {
 
     /// Whether the host takes sizes above 150 by 32.
     pub(super) fn large(&self) -> bool {
-        self.view.is_some()
+        self.view.is_some() || self.shown.is_none()
     }
 
     pub(super) fn reports_mouse(&self) -> bool {

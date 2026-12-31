@@ -210,6 +210,7 @@ mod tests {
 
     fn snapshot(history: u32, scrolled: u64) -> PairedTerminalScreen {
         PairedTerminalScreen {
+            fills: false,
             cols: 80,
             rows: 24,
             history,

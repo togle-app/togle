@@ -1,7 +1,7 @@
 //! Orders to a program while its host takes its time.
 use super::*;
 use crate::made_up_host::Held;
-use crate::terminal_pane::Pane;
+use crate::terminal_pane::{Pane, PaneView};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn shell() -> Session {
@@ -73,6 +73,64 @@ fn a_slow_renderer_keeps_the_same_terminal_connected() {
     let Some(mut pane) = pane(&host) else { return };
     next_picture(&mut pane, &egui::Context::default());
     assert!(pane.message.is_none());
+}
+
+/// As in any terminal, the program hears the size before it draws. A picture
+/// for another size would be cut off, and a smaller size would shrink the
+/// screen of everybody who looks.
+#[test]
+fn a_new_pane_tells_its_whole_size_before_it_asks_for_a_picture() {
+    let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = said.clone();
+    let host = Held::start(move |action| match action {
+        Action::Acquire { .. } => Some(Reply::Acquired { next_input: 0 }),
+        Action::Release { .. } => Some(Reply::Ok),
+        Action::Resize { cols, rows, .. } => {
+            log.lock().unwrap().push(("size", Some((cols, rows))));
+            Some(Reply::Ok)
+        }
+        Action::Screen { grid, .. } => {
+            log.lock().unwrap().push(("picture", grid));
+            Some(picture())
+        }
+        Action::List => Some(Reply::Sessions(vec![agent()])),
+        action => panic!("{action:?}"),
+    });
+    let Some(mut pane) = pane(&host) else { return };
+    let ctx = egui::Context::default();
+    togle_native_terminal::theme::apply_desktop_style(&ctx);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1900., 1000.));
+    Held::until(|| {
+        let input = egui::RawInput {
+            screen_rect: Some(window),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                pane.refresh(ctx);
+                let view = PaneView {
+                    question_height: 0.,
+                    master_title: None,
+                    mark: None,
+                    alone: true,
+                    index: 0,
+                    active: true,
+                    focus: false,
+                    zoom: None,
+                    controls: None,
+                    vacancy: None,
+                };
+                let room = ui.available_rect_before_wrap();
+                pane.show(ui, room, Some(view));
+            });
+        });
+        pane.newest().map(|_| ())
+    });
+    let said = said.lock().unwrap().clone();
+    let (first, size) = said[0];
+    assert_eq!(first, "size", "{said:?}");
+    assert!(size.is_some_and(|(cols, rows)| cols > 150 && rows > 32));
+    assert!(said.iter().all(|(_, other)| *other == size), "{said:?}");
 }
 
 /// The program draws once more for whoever goes up. All further rows come from

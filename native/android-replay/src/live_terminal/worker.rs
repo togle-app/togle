@@ -765,6 +765,7 @@ pub(super) fn place(at: TerminalPlace) -> ScreenPlace {
         mouse: matches!(at.wheel, Wheel::Mouse | Wheel::MouseBytes).then_some(at.wheel),
         cursor: Default::default(),
         drawing: at.drawing,
+        fills: at.fills,
     }
 }
 

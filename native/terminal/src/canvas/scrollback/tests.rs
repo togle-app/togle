@@ -257,6 +257,7 @@ impl Host {
             mouse: None,
             cursor: Default::default(),
             drawing: None,
+            fills: false,
         }
     }
 
@@ -1862,4 +1863,50 @@ fn a_place_that_wraps_on_the_phone_is_marked_in_both_rows() {
         words.starts_with("wordsthatdonotfitthewidthofaphone"),
         "{words}"
     );
+}
+
+/// A line of the output goes on in the next row of the phone. A program that
+/// fills the screen has rows of its own, and the phone shows the part with the
+/// cursor. A tap still finds the right cell.
+#[test]
+fn only_the_rows_of_a_program_that_fills_the_screen_stay_whole() {
+    let room = Room {
+        columns: 20,
+        row: 16.,
+        height: 320.,
+    };
+    let words: String = ('a'..='z').cycle().take(COLUMNS).collect();
+    let mut wide = frame(vec![row(&words), row("second")]);
+    for (cursor, from) in [(None, 0), (Some((29, 1)), 10)] {
+        wide.cursor = cursor;
+        for fills in [false, true] {
+            let mut phone = Scrollback::default();
+            let place = ScreenPlace {
+                wheel: Wheel::Mouse,
+                mouse: Some(Wheel::Mouse),
+                fills,
+                ..Default::default()
+            };
+            phone.live(wide.clone(), Some(place));
+            phone.page.fit(room);
+            let shown = phone.page.look().0.clone();
+            let text = |y: usize| -> String {
+                let row = shown.rows[y].iter();
+                row.map(|cell| cell.text.as_str()).collect()
+            };
+            if fills {
+                assert_eq!(shown.rows.len(), 2);
+                assert_eq!(text(0), words[from..from + 20]);
+                let tapped = phone.page.click_at(3, 0).unwrap();
+                assert_eq!(tapped.cell, (from as u16 + 3, 0));
+                assert_eq!(shown.cursor, cursor.map(|_| (19, 1)));
+            } else {
+                assert_eq!(shown.rows.len(), COLUMNS.div_ceil(20) + 1 + from / 10);
+                assert_eq!(
+                    (text(0), text(1)),
+                    (words[..20].into(), words[20..40].into())
+                );
+            }
+        }
+    }
 }

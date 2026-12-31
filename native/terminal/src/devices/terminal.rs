@@ -1,6 +1,6 @@
 use crate::shell_help::ShellHelp;
 use crate::terminal_layout::PaneId;
-use crate::terminal_pane::{Files, Look, Screen, connection_lost, latest_above, piece};
+use crate::terminal_pane::{Files, Look, Screen, connection_lost, latest, piece};
 use eframe::egui;
 use std::{
     collections::BTreeMap,
@@ -857,6 +857,7 @@ impl Pane {
             scrolled: screen.scrolled,
             drawing: screen.drawing,
             clicks: screen.clicks,
+            fills: screen.fills,
             wheel: if screen.history == 0 {
                 screen.wheel
             } else {
@@ -1009,9 +1010,7 @@ impl Pane {
         }
         self.screen.notes(ui, pane, None);
         let id = ui.id().with("terminal-latest");
-        if (self.position() > 0 || self.screen.scrolled_away())
-            && latest_above(ui, pane, id, self.screen.dock_height())
-        {
+        if (self.position() > 0 || self.screen.scrolled_away()) && latest(ui, pane, id) {
             self.seek(0);
             self.screen.jump_to_latest();
             response.request_focus();
@@ -2087,6 +2086,7 @@ mod tests {
         let wheel = |history, wheel| {
             let mut pane = open_pane();
             let screen = PairedTerminalScreen {
+                fills: false,
                 cols: 20,
                 rows: 4,
                 history,
@@ -2123,6 +2123,7 @@ mod tests {
         let view = |history, drawing, words: &str| PairedTerminalView {
             handle: 5,
             screen: Some(PairedTerminalScreen {
+                fills: false,
                 cols: 20,
                 rows: 4,
                 history,
@@ -2165,6 +2166,7 @@ mod tests {
         let view = |history, scrolled| PairedTerminalView {
             handle: 5,
             screen: Some(togle_session::PairedTerminalScreen {
+                fills: false,
                 cols: 20,
                 rows: 4,
                 history,

@@ -477,6 +477,7 @@ mod tests {
         PairedTerminalView {
             handle: 5,
             screen: Some(PairedTerminalScreen {
+                fills: false,
                 cols: 20,
                 rows: 4,
                 history,

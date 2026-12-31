@@ -553,10 +553,13 @@ fn codex_never_takes_a_letter_back() {
     assert_quick(&seen, 80);
 }
 
+/// Its box looks like no other one, so its prompt counts as a row of a shell.
 #[test]
-fn hermes_never_takes_a_letter_back() {
-    let seen = replay("Hermes", include_str!("recorded/hermes.jsonl"), &DELAYS);
-    assert_quick(&seen, 80);
+fn a_box_that_nobody_knows_is_as_quick_as_a_shell() {
+    let hermes = include_str!("recorded/hermes.jsonl");
+    let seen = replay("Hermes", hermes, &DELAYS[..4]);
+    // Only the color of a letter is another one for a moment.
+    assert!(seen.at_once * 100 > seen.letters * 90, "{seen:?}");
 }
 
 /// On a phone a message soon has several rows, and a command too. These are
@@ -616,10 +619,6 @@ fn the_next_letter_has_a_place_while_a_program_hides_its_cursor() {
             assert_eq!(Some(found.at), last);
         });
     }
-    // Its placeholder, its box, and never the edge where it draws.
-    carets(include_str!("recorded/hermes.jsonl"), |_, found| {
-        assert!(found.boxed && found.at.0 >= 3, "{found:?}");
-    });
 }
 
 #[test]

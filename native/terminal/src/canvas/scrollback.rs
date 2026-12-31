@@ -55,6 +55,8 @@ pub struct ScreenPlace {
     pub cursor: togle_session::CursorShape,
     /// Where the rows above it come from, see `ScreenView` of the session.
     pub drawing: Option<u64>,
+    /// The program fills the screen, so none of its rows may break.
+    pub fills: bool,
 }
 
 /// Rows that the host should send.

@@ -1490,6 +1490,9 @@ fn screen(lease: &str, snapshot: Snapshot) -> Result<Shown> {
     if let Some(clicks) = view.and_then(|view| view.clicks) {
         about["clicks"] = json!(clicks);
     }
+    if view.is_some_and(|view| view.fills) {
+        about["fills"] = json!(true);
+    }
     Ok((about, Some(snapshot)))
 }
 
