@@ -596,6 +596,10 @@ impl Journal {
             }
         })?;
         state.last_sent = Some(revision);
+        #[cfg(feature = "geni-api")]
+        self.port.set_personal_turn(
+            !partner && question.is_none() && sending.iter().all(|row| row.sender.is_none()),
+        );
         state.turns.observe(prompt::Prompt::Working, false);
         state.evidence.begins();
         state.activity.sent();

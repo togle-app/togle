@@ -20,7 +20,7 @@ impl Page {
             Self::Agents | Self::Sessions => Some(Tab::Agents),
             Self::Meetings => Some(Tab::Meetings),
             Self::AiConnection => Some(Tab::Settings),
-            Self::Today | Self::Inbox | Self::Devices => None,
+            Self::Today | Self::Inbox | Self::Devices | Self::Teams => None,
         }
     }
 }

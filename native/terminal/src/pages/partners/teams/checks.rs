@@ -71,6 +71,8 @@ fn start_requires_one_explicit_action_and_a_matching_save() {
     };
     assert_eq!(id, retry);
     setup.goals.push(Goal {
+        sent_at: None,
+        channel: Default::default(),
         summary: None,
         activity: vec![],
         id: id.clone(),

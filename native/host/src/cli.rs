@@ -521,6 +521,9 @@ struct State {
     shown: Option<requests::Shown>,
     /// Its input box is empty, so it also takes words while it works.
     open: bool,
+    /// An exact, current Claude suggestion can allow a notification after
+    /// an answer. It never authorizes keyboard input or closing a terminal.
+    claude_hint: Option<u64>,
     /// The CLI shows only its own empty marker, without a box.
     plain: bool,
     /// What the CLI asks for while it waits, and since when.
@@ -572,6 +575,7 @@ impl State {
             unread: None,
             shown: None,
             open: false,
+            claude_hint: None,
             plain: false,
             need: Default::default(),
             asked: None,
@@ -729,13 +733,12 @@ impl State {
         // Claude suggests arbitrary next steps after an answer. Only the
         // current frame can confirm that suggestion; a recalled line, Home
         // or another key invalidates this extra evidence of an empty box.
-        if provider == Some(Provider::Claude)
+        let suggestion = provider == Some(Provider::Claude)
             && self.screen == prompt::Prompt::Unknown
             && self.open
-            && self.last_sent.is_some()
-            && port.last_input_was_host_enter()
-            && prompt::claude_suggestion(&frame)
-        {
+            && prompt::claude_suggestion(&frame);
+        self.claude_hint = (suggestion && prompt::claude_footer(&frame)).then_some(revision);
+        if suggestion && self.last_sent.is_some() && port.last_input_was_host_enter() {
             self.screen = prompt::Prompt::Ready;
         }
         self.observed = Some(revision);
@@ -1193,6 +1196,10 @@ impl Journal {
     /// Review and confirmation both need a fresh, empty prompt. The process
     /// checks the observed revision again with its pending terminal input.
     pub(crate) fn check_update_idle(&self) -> Result<u64> {
+        self.check_idle(false)
+    }
+
+    fn check_idle(&self, quiet_signal: bool) -> Result<u64> {
         ensure!(self.sending.lock().unwrap().is_none(), "The agent is busy");
         let mut state = self.state.try_lock().ok().context("The agent is busy")?;
         ensure!(
@@ -1208,11 +1215,25 @@ impl Journal {
             status != AgentStatus::Watching && !commands,
             "The agent still has commands running"
         );
+        let revision = state.observed.context("Check the agent prompt again")?;
+        // The silent listener does not press Enter. A completed Claude
+        // answer may leave a fully dim suggestion on an untouched line.
+        // Do not change the shared prompt state used by other input paths.
+        let hint = quiet_signal
+            && status == AgentStatus::Ready
+            && state.status == prompt::Prompt::Unknown
+            && state.screen == prompt::Prompt::Unknown
+            && state.claude_hint == Some(revision)
+            && state.unread.is_none()
+            && state.need == togle_session::TerminalNeed::Input
+            && state.evidence.allows_idle_hint()
+            && !state.stopped.left(self.session.pid);
         ensure!(
-            matches!(status, AgentStatus::Idle | AgentStatus::Ready)
-                && state.status == prompt::Prompt::Ready
-                && state.screen == prompt::Prompt::Ready
-                && state.open,
+            state.open
+                && (hint
+                    || matches!(status, AgentStatus::Idle | AgentStatus::Ready)
+                        && state.status == prompt::Prompt::Ready
+                        && state.screen == prompt::Prompt::Ready),
             "Wait for the agent to finish and return to an empty prompt"
         );
         ensure!(
@@ -1222,10 +1243,11 @@ impl Journal {
         );
         let draft = &state.archive.draft;
         ensure!(
-            draft.text.is_empty() && draft.quote.is_none() && draft.images.is_empty(),
+            quiet_signal
+                || draft.text.is_empty() && draft.quote.is_none() && draft.images.is_empty(),
             "This conversation has an unsent draft"
         );
-        state.observed.context("Check the agent prompt again")
+        Ok(revision)
     }
 
     /// The paired terminal already knows when the PTY exits. While the

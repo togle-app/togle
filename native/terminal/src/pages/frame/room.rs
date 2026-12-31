@@ -68,7 +68,7 @@ impl Room {
         match self.page {
             Tab::Today | Tab::Devices => true,
             Tab::Sessions => !self.list,
-            Tab::Tasks | Tab::Inbox | Tab::Calendar => false,
+            Tab::Tasks | Tab::Inbox | Tab::Calendar | Tab::Teams => false,
         }
     }
 

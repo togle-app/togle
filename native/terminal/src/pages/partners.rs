@@ -1,6 +1,7 @@
 //! Direct agent messages. Sharing the rest of a conversation is optional
 //! and lives on a separate page. Opening either page changes nothing.
 mod teams;
+pub use teams::room::{RoomAction, TeamRooms};
 #[cfg(test)]
 mod tests;
 

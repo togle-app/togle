@@ -89,6 +89,16 @@ A notice counts as read once you have seen it. It stays until the matter is sett
 
 Plain sentences do the same, such as “open inbox” or “check my to-dos daily”.
 
+## Talk to a team
+
+Open **Teams** in the desktop sidebar or press **Alt+7**. Choose **New team**, describe who should lead and who should help, then choose **Review team**. You can also pick the sessions yourself. Check the names, computers, profiles and levels, then choose **Create team**. Saving the team opens its conversation. Nobody starts work until you ask.
+
+- **In the room**, ask a question or give the team work. Press **Enter** to send or **Shift+Enter** to add a line. The lead gets your message and recent exchanges from this team. The lead can bring in teammates and reply here. Send your next message in the same room, even after the last request ends.
+- **Open lead** takes you to the lead's original session. The lead can assign work from your request there. Teammates see what the lead sends them. The team page can show which roles are working on a private request. It keeps the original conversation and the private reply out of room history.
+- **Status** in the message box shows what is waiting or running. **Stop** ends further delegation for one request. If several are open, choose which one to stop or type **Stop all**. Commands already running can finish.
+
+The team keeps its roles and levels between requests. Level 0 is highest. A lead can assign work to a member with a larger number. Peers can discuss it. If the same people work together on more than one team, name the team so the lead can select the right one.
+
 ## Let two sessions work together
 
 Start Claude Code and Codex from Togle. Give one a task such as “Ask the reviewer on my laptop to check the fix, then run the tests.” The two agents can exchange messages and work within their existing roles, even if they use different profiles or project folders. You do not need to introduce them, repeat the task in a second chat or approve each reply. There is no fixed turn count.
@@ -97,7 +107,7 @@ In **Sessions**, right-click a session or press **Shift+F10** and choose **Agent
 
 You can start with an empty terminal or **Continue** an existing conversation. Leaving an ordinary agent idle keeps it running. A session you explicitly stop stays stopped. Use **Pause automatic pickup** in **Agent messages** to keep the session open while holding automatic turns. Choose **Resume automatic pickup** when ready. Automatic turns use the selected profile’s allowance.
 
-A draft, an approval, a sign-in prompt or a running turn takes priority. Automatic command approval (YOLO) also blocks an automatic turn. If the session has message tools but no supported wake signal, it can read the mailbox on its next turn. You can check the status in **Agent messages**.
+Typing in the terminal, an approval, a sign-in prompt or a running turn takes priority. A separate draft in Togle stays untouched. Automatic command approval (YOLO) also blocks an automatic turn. If the session has message tools but no supported wake signal, it can read the mailbox on its next turn. You can check the status in **Agent messages**.
 
 - **Waits to be read** means the receiving agent has not picked it up. Togle leaves drafts, approvals and sign-in prompts alone. A full queue refuses a new request and keeps the earlier ones.
 - **Received** means the agent picked up the message, or an older host delivered it to the session history. A signal alone leaves the message waiting. Check the reply to see what the agent actually did.

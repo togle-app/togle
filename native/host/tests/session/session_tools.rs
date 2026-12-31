@@ -414,6 +414,124 @@ fn files_with(folder: &Path, words: &str, found: &mut Vec<PathBuf>) {
     }
 }
 
+/// Runs both paths through the actual host, PTYs and MCP processes. The
+/// provider programs are the disposable agents in this test workspace.
+#[test]
+fn a_saved_team_replies_in_its_room_or_privately_to_the_original_lead_session() {
+    if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {
+        return;
+    }
+    let mut desk = Desk::new();
+    let leader = desk.agent(Provider::Codex);
+    let worker = desk.agent(Provider::Claude);
+    let worker_id = desk.peer(&leader, Provider::Claude)["id"].clone();
+    let post = |desk: &mut Desk, value| {
+        let request = serde_json::from_value::<Request>(value).unwrap();
+        let answer = desk.call(Action::SessionPartners { request });
+        assert!(
+            matches!(answer, Reply::SessionPartners(Response::Done)),
+            "{answer:?}"
+        );
+    };
+    let room = |desk: &mut Desk| {
+        let request = Request::TeamRooms {
+            selected: Some("review".into()),
+            lead: None,
+            before: None,
+        };
+        let Reply::SessionPartners(Response::TeamRooms {
+            setup,
+            info,
+            active,
+            ..
+        }) = desk.call(Action::SessionPartners { request })
+        else {
+            panic!("Expected team room")
+        };
+        assert_eq!(setup.teams.len(), 1);
+        (setup, info, active)
+    };
+    post(
+        &mut desk,
+        json!({"op":"save_team","team":{"id":"review","revision":0,"name":"Review","members":[
+        {"session":leader.session.id,"role":"Lead","prompt":"Coordinate","level":0,"mode":"automatic"},
+        {"session":worker.session.id,"role":"Reviewer","prompt":"Check the diff","level":1,"mode":"balanced"}
+    ]},"automatic":true}),
+    );
+    let (setup, _, active) = room(&mut desk);
+    assert!(!active && setup.goals.is_empty());
+    let teams = desk.tool(&leader, "list_sessions", json!({})).unwrap();
+    assert_eq!(teams["leading"][0]["id"], "review");
+    let question = json!({"op":"team_message","team":"review","revision":1,"id":"first","text":"Which version was tested?"});
+    post(&mut desk, question.clone());
+    post(&mut desk, question);
+    let first = desk.tool(&leader, "check_messages", json!({})).unwrap();
+    assert_eq!(first["goals"][0]["channel"], "room");
+    assert_eq!(first["goals"][0]["context"]["goal"], "first");
+    desk.tool(
+        &leader,
+        "goal_status",
+        json!({"goal":"first","confirm":true}),
+    )
+    .unwrap();
+    desk.tool(
+        &leader,
+        "finish_goal",
+        json!({"goal":"first","summary":"The local build."}),
+    )
+    .unwrap();
+    let (setup, _, active) = room(&mut desk);
+    assert!(!active);
+    assert_eq!(setup.goals.len(), 1);
+    assert_eq!(setup.goals[0].summary.as_deref(), Some("The local build."));
+    // No goal, no per-worker setup. A real chat submission binds the
+    // current turn. The regular lead session can delegate directly.
+    let private =
+        json!({"session":worker_id,"team":"review","text":"Check a private diff","id":"personal"});
+    assert!(desk.tool(&leader, "assign_task", private.clone()).is_err());
+    desk.instruct(&leader, "Please check a private diff with the reviewer");
+    let message = desk.tool(&leader, "assign_task", private.clone()).unwrap()["message"].clone();
+    assert!(message.is_string());
+    assert_eq!(
+        desk.tool(&leader, "assign_task", private).unwrap()["message"],
+        message
+    );
+    let (setup, info, active) = room(&mut desk);
+    assert!(active);
+    assert_eq!(info.direct.len(), 1);
+    assert_eq!(info.direct[0].roles, ["Reviewer"]);
+    assert!(
+        !serde_json::to_string(&(setup, info))
+            .unwrap()
+            .contains("private diff")
+    );
+    let mail = desk.tool(&worker, "check_messages", json!({})).unwrap();
+    assert_eq!(mail["received"].as_array().unwrap().len(), 1);
+    assert_eq!(mail["received"][0]["message"], message);
+    assert_eq!(mail["received"][0]["assignment"]["active"], true);
+    desk.tool(&worker, "check_messages", json!({"confirm":message}))
+        .unwrap();
+    desk.tool(
+        &worker,
+        "complete_task",
+        json!({"message":message,"text":"Private answer."}),
+    )
+    .unwrap();
+    let (setup, info, active) = room(&mut desk);
+    assert!(!active && info.direct.is_empty());
+    assert_eq!(setup.goals.len(), 1);
+    post(
+        &mut desk,
+        json!({"op":"team_message","team":"review","revision":1,"id":"again","text":"And staging?"}),
+    );
+    let next = desk.tool(&leader, "check_messages", json!({})).unwrap();
+    let body = &next["goals"][0];
+    assert_eq!(body["context"]["goal"], "again");
+    assert_eq!(body["recent"][0]["reply"], "The local build.");
+    assert!(!body.to_string().to_lowercase().contains("private"));
+    assert_eq!(leader.reminders() + worker.reminders(), 0);
+}
+
 #[test]
 fn the_bridge_only_accepts_host_issued_assignment_context() {
     if std::env::var_os("TOGLE_GHOSTTY_VT").is_none() {

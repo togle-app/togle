@@ -105,6 +105,8 @@ pub enum Call {
         summary: Option<String>,
     },
     AssignTask {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        team: Option<String>,
         #[serde(default)]
         sample: Option<Sample>,
         #[serde(default)]
@@ -424,6 +426,8 @@ pub enum Answer {
     },
     Sessions {
         sessions: Vec<Seen>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        leading: Vec<crate::teams::LedTeam>,
         /// Paired computers that did not answer in time.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         missing: Vec<String>,
@@ -646,6 +650,22 @@ pub enum Request {
         #[serde(default)]
         automatic: bool,
     },
+    /// The person's local Teams page. Never returned to an agent window.
+    TeamRooms {
+        #[serde(default)]
+        selected: Option<String>,
+        /// Look up paired candidates relative to the lead being edited.
+        #[serde(default)]
+        lead: Option<u64>,
+        #[serde(default)]
+        before: Option<String>,
+    },
+    TeamMessage {
+        team: String,
+        revision: u64,
+        id: String,
+        text: String,
+    },
     StartGoal {
         team: String,
         revision: u64,
@@ -672,7 +692,7 @@ impl Request {
     pub fn decides(&self) -> bool {
         !matches!(
             self,
-            Self::Held | Self::Open { .. } | Self::Tools { on: None }
+            Self::Held | Self::Open { .. } | Self::TeamRooms { .. } | Self::Tools { on: None }
         )
     }
 }
@@ -680,6 +700,13 @@ impl Request {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Response {
+    TeamRooms {
+        setup: Box<crate::teams::Setup>,
+        #[serde(default)]
+        info: Box<crate::teams::RoomInfo>,
+        older: bool,
+        active: bool,
+    },
     Held {
         letters: Vec<Letter>,
         /// Local session IDs and unread counts. No message contents.

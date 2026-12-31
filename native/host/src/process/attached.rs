@@ -93,6 +93,7 @@ pub(super) struct Filtered {
     pub notice: Option<String>,
     pub editing: Option<bool>,
     pub message: bool,
+    pub dismissal: bool,
 }
 
 impl Keys {
@@ -114,6 +115,7 @@ impl Keys {
             notice: None,
             editing: None,
             message: false,
+            dismissal: false,
         };
         let mut prefix = std::mem::take(&mut self.partial);
         let mut escaped = self.escaped.take();
@@ -143,6 +145,17 @@ impl Keys {
                 // only for recognizing a split cursor key or paste marker.
                 if rest == b"\x1b" {
                     output.bytes.push(27);
+                    // An idle Claude model chooser uses Escape to leave its
+                    // menu. The live key is still delivered to the terminal.
+                    output.dismissal = bytes == b"\x1b"
+                        && !self.paste
+                        && provider == Provider::Claude
+                        && view.dismissal;
+                    if output.dismissal {
+                        self.line = Line::default();
+                        self.cleared = true;
+                        output.editing = Some(false);
+                    }
                 }
                 self.escaped = match skip {
                     0 => (rest == b"\x1b").then_some(now),

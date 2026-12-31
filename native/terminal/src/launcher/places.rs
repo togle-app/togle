@@ -37,6 +37,7 @@ impl Launcher {
             Tab::Sessions => self.browse_sessions(ctx),
             Tab::Inbox => self.turn_to(ctx, Page::Inbox),
             Tab::Calendar => self.turn_to(ctx, Page::Meetings),
+            Tab::Teams => self.turn_to(ctx, Page::Teams),
             Tab::Devices => {
                 self.device_in_front = None;
                 self.turn_to(ctx, Page::Devices);

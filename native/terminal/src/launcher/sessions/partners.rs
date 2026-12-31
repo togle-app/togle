@@ -1,5 +1,6 @@
 //! Message history and optional progress sharing. Submit each change once.
 //! An unanswered write is never repeated. Read the host's state again.
+mod rooms;
 use super::super::{Launcher, computers::Place, refresh::Pending};
 use eframe::egui::Context;
 use std::{
@@ -22,6 +23,7 @@ const UNCONFIRMED: &str =
 
 #[derive(Default)]
 pub(in crate::launcher) struct Partners {
+    rooms: rooms::Rooms,
     open: Option<Open>,
     pending: Pending,
     next: Option<Instant>,
@@ -282,6 +284,11 @@ impl Launcher {
         ctx.request_repaint();
         match press {
             Press::Close => self.partners.visit(None),
+            Press::Teams => {
+                self.partners.visit(None);
+                self.partners.rooms.for_session(session);
+                self.turn_to(ctx, crate::launcher::Page::Teams);
+            }
             Press::Manage => {
                 self.partners.visit(None);
                 self.make_lead(ctx, Place::Local(session));

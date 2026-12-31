@@ -117,6 +117,19 @@ pub(super) fn claude_suggestion(frame: &Frame) -> bool {
         })
 }
 
+/// A partial redraw may stop at the lower divider. Wait for the normal
+/// footer before treating an arbitrary hint as a silent wake opportunity.
+pub(super) fn claude_footer(frame: &Frame) -> bool {
+    let Some((_, row)) = frame.cursor else {
+        return false;
+    };
+    let lines = rows(frame);
+    lines.iter().skip(usize::from(row) + 2).take(3).any(|line| {
+        let line = line.trim();
+        line.starts_with("? for shortcuts") || line.starts_with(['⏵', '⏸'])
+    })
+}
+
 /// A plain CLI can show just the empty marker without any suggestion or
 /// box. Never infer readiness from text like a password field or an option.
 pub(super) fn plain(frame: &Frame, provider: Provider) -> bool {

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use togle_session::collab::Assignment;
 
 const EXPIRED: &str = "Assignment expired or revoked. Stop work and report to the leader.";
-const PAIRED: &str = "Only a confirmed team lead can assign to a paired worker.";
+const PAIRED: &str = "Only the saved team lead can assign to a paired worker in that team.";
 const AUTOMATIC: &str = "The worker has session-wide automatic approval. Togle cannot scope it to this task. Handle the work at the leader.";
 const LIMIT: usize = 256;
 const TURN_CHANGED: &str = "The confirmed turn changed or could not be verified. Do not retry the edit. Ask the leader to revoke this task and assign a new one if still needed.";
@@ -342,6 +342,91 @@ impl Host {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// A saved team designates one standing lead. Only that authenticated
+    /// session can start a private request, and only for an exact member.
+    /// Neither an incoming letter nor an agent's title can select a roster.
+    fn direct_request(
+        &mut self,
+        me: u64,
+        worker: &Key,
+        requested: Option<&str>,
+        own: &str,
+        text: &str,
+    ) -> Result<String> {
+        ensure!(
+            self.binding_for(me)?.is_some()
+                && self.cli[&me].agent_can_read()
+                && !self.leading.partners.book.off()?,
+            EXPIRED
+        );
+        let address = name(worker);
+        let teams = self.leading.partners.book.teams()?;
+        let mut matches = teams.iter().filter(|t| {
+            requested.is_none_or(|id| id == t.id)
+                && t.leader()
+                    .is_some_and(|m| m.session == me && m.address.is_none())
+                && t.members.iter().any(|m| {
+                    let exact = match &m.address {
+                        Some(a) => worker.host.is_some() && *a == address,
+                        None => worker.host.is_none() && m.session == worker.session,
+                    };
+                    exact && t.downward(me, m.session)
+                })
+        });
+        let team = matches
+            .next()
+            .context(if worker.host.is_some() {
+                PAIRED
+            } else {
+                "Only the saved lead can assign work to a lower member. Peers can discuss."
+            })?
+            .clone();
+        ensure!(
+            matches.next().is_none(),
+            "More than one team matches. Supply a team ID from list_sessions."
+        );
+        let id = format!(
+            "direct-{:x}",
+            Sha256::digest(serde_json::to_vec(&(me, own))?)
+        );
+        let id = id[..55].to_owned();
+        ensure!(
+            self.cli[&me].direct_turn()
+                || self.leading.partners.book.goals()?.iter().any(|g| g.channel
+                    == togle_session::teams::Channel::Direct
+                    && g.id == id
+                    && g.team == team.id
+                    && g.revision == team.revision
+                    && g.text == text
+                    && !g.activity.is_empty()),
+            "A teammate's message cannot start new work. Use the confirmed room request or parent assignment."
+        );
+        self.leading
+            .partners
+            .book
+            .start_direct(&team, id.clone(), text)?;
+        Ok(id)
+    }
+
+    fn root_allowed(&mut self, me: u64) -> Result<()> {
+        let assigned: Vec<_> = self
+            .leading
+            .partners
+            .tasks
+            .iter()
+            .filter(|(_, s)| s.to == me && s.task.active)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for existing in assigned {
+            ensure!(
+                !self.active_task(&existing)?,
+                "Supply the parent message for delegated work."
+            );
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn assign_task(
         &mut self,
         me: u64,
@@ -350,11 +435,32 @@ impl Host {
         own: &str,
         parent: Option<String>,
         goal: Option<String>,
+        team: Option<String>,
         sample: Option<togle_session::collab::Sample>,
     ) -> Result<Answer> {
         ensure!(own_id(own), BAD_ID);
         let text = clean(text);
         check(&text).map_err(anyhow::Error::msg)?;
+        ensure!(
+            team.is_none() || (parent.is_none() && goal.is_none()),
+            "Choose the team only on a direct request."
+        );
+        ensure!(
+            goal.is_some() || sample.is_none(),
+            "Samples require a confirmed request."
+        );
+        if let Some(ref id) = goal {
+            ensure!(
+                !self
+                    .leading
+                    .partners
+                    .book
+                    .goals()?
+                    .iter()
+                    .any(|g| g.id == *id && g.channel == togle_session::teams::Channel::Direct),
+                "Use the parent message for an existing assignment."
+            );
+        }
         let target = self.reach(me, session)?.party;
         if let Some(src) = &sample {
             ensure!(
@@ -364,16 +470,20 @@ impl Host {
             validate_sample(src)?;
         }
         #[cfg(feature = "reach-setup")]
-        if target.key.host.is_some()
-            && parent.is_none()
-            && let Some(ref goal) = goal
-        {
-            return self.assign_paired(me, target.key, goal, own, &text);
+        if target.key.host.is_some() && parent.is_none() {
+            self.root_allowed(me)?;
+            let id = match goal {
+                Some(id) => id,
+                None => self.direct_request(me, &target.key, team.as_deref(), own, &text)?,
+            };
+            return self.assign_paired(me, target.key, &id, own, &text);
         }
         ensure!(target.key.host.is_none(), PAIRED);
         let to = target.key.session;
         let fingerprint = if let Some(src) = &sample {
             Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal, src))?)
+        } else if let Some(team) = &team {
+            Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal, team))?)
         } else {
             Sha256::digest(serde_json::to_vec(&(&text, &parent, &goal))?)
         };
@@ -438,20 +548,7 @@ impl Host {
                     scope.task.expires_at_ms,
                 )
             } else {
-                let assigned: Vec<_> = self
-                    .leading
-                    .partners
-                    .tasks
-                    .iter()
-                    .filter(|(_, s)| s.to == me && s.task.active)
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                for existing in assigned {
-                    ensure!(
-                        !self.active_task(&existing)?,
-                        "Supply the parent message for delegated work."
-                    );
-                }
+                self.root_allowed(me)?;
                 (
                     me,
                     id.clone(),
@@ -469,7 +566,10 @@ impl Host {
             ensure!(goal.as_ref().is_none_or(|id| id == &ctx.goal), EXPIRED);
             ctx.goal.clone()
         } else {
-            goal.context("Supply the goal ID from check_messages.")?
+            match goal {
+                Some(id) => id,
+                None => self.direct_request(me, &target.key, team.as_deref(), own, &text)?,
+            }
         };
         let context = self.edge(&original, me, to, parent.is_none())?;
         let activity = togle_session::teams::Activity {

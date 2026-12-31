@@ -511,6 +511,7 @@ impl Host {
         if reads.is_empty() {
             return Ok(Answer::Sessions {
                 sessions: self.partners_seen(me)?,
+                leading: self.teams_led(me)?,
                 missing,
             });
         }
@@ -627,6 +628,7 @@ impl Host {
         self.leading.partners.far.waits.remove(ticket);
         Ok(Answer::Sessions {
             sessions: self.partners_seen(me)?,
+            leading: self.teams_led(me)?,
             missing,
         })
     }

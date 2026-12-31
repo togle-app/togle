@@ -120,6 +120,10 @@ impl Evidence {
         self.said == Some(Said::Works)
     }
 
+    pub(super) fn allows_idle_hint(&self) -> bool {
+        matches!(self.said, None | Some(Said::Rests)) && self.began.is_none()
+    }
+
     /// The small Codex lifecycle reader can see an interruption before the
     /// full conversation has caught up. Never borrow a preceding run's end.
     pub(super) fn report(&self, transcript: Option<Report>) -> Option<Report> {

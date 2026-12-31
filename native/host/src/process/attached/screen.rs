@@ -9,6 +9,7 @@ pub(in crate::process) struct Editor {
     faint: bool,
     pub idle: bool,
     pub message: bool,
+    pub dismissal: bool,
     pub highlighted: Option<String>,
 }
 
@@ -22,6 +23,7 @@ impl Editor {
     pub fn outdated(mut self) -> Self {
         self.faint = true;
         self.message = false;
+        self.dismissal = false;
         self
     }
 
@@ -30,13 +32,19 @@ impl Editor {
     }
 
     fn from_rows(rows: &[String], frame: &Frame, provider: Provider) -> Self {
+        // Require Claude's own menu title and footer together. Never
+        // reclassify an ambiguous Escape or an active interrupt.
+        let menu = provider == Provider::Claude && model_menu(rows);
         let Some((at, prompt)) = rows
             .iter()
             .enumerate()
             .rev()
             .find_map(|(at, line)| body(line, provider).map(|text| (at, text)))
         else {
-            return Self::default();
+            return Self {
+                dismissal: menu,
+                ..Self::default()
+            };
         };
         let highlighted = if prompt.starts_with('/') {
             rows[..at]
@@ -60,10 +68,34 @@ impl Editor {
             faint,
             idle,
             message: message && !faint,
+            dismissal: menu || idle && !faint && prompt.trim().is_empty(),
             prompt: prompt.to_owned(),
             highlighted,
         }
     }
+}
+
+fn model_menu(rows: &[String]) -> bool {
+    let mut tail = rows
+        .iter()
+        .rev()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let Some(end) = tail.next() else {
+        return false;
+    };
+    if !end.contains("esc to cancel") || !end.contains("enter") || end.contains("interrupt") {
+        return false;
+    }
+    for line in tail.take(24) {
+        if line.contains("esc to interrupt") || line.contains("esc to stop") {
+            return false;
+        }
+        if line == "select model" || line == "choose model" || line == "select a model" {
+            return true;
+        }
+    }
+    false
 }
 
 fn body(line: &str, provider: Provider) -> Option<&str> {

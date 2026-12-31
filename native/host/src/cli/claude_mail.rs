@@ -58,7 +58,11 @@ impl Journal {
         }
         drop(state);
         self.at_mail_prompt(|| {
-            listener.waiting = None;
+            // Invalidate liveness immediately. If our response is lost,
+            // only the same hook ticket may resume heartbeats until a
+            // newer hook replaces it. The durable reminder budget still
+            // controls whether a later heartbeat can signal anything.
+            listener.heartbeat = None;
             *attempted = true;
             Ok(())
         })
@@ -134,6 +138,98 @@ pub(super) fn attach(
 }
 
 #[cfg(test)]
+impl super::scripted::Cli {
+    /// Exercise the real listener and profile binding in an isolated
+    /// host. The scripted CLI never invokes a provider.
+    pub(crate) fn prepare_claude_listener(
+        &self,
+        data: &Path,
+        thread: &str,
+        resumed: bool,
+    ) -> Result<()> {
+        use super::{ResumeRecord, profile::Binding, tools::Tools};
+        use togle_session::Provider;
+        ensure!(
+            data.join("isolated-test").is_file() && data == crate::codex::dev_home()?,
+            "Not a rehearsal"
+        );
+        let project = self.program.root.path().canonicalize()?;
+        let home = project.join("home");
+        std::fs::create_dir_all(&home)?;
+        crate::local::Account::note_for_test(data, Provider::Claude, "test", &home);
+        let account = crate::local::account(Provider::Claude, "test")?;
+        let saved = ResumeRecord::new(thread.into(), project.clone(), Binding::record(&account)?);
+        if resumed {
+            let dir = home
+                .join("projects")
+                .join(crate::cli::legacy_claude::project_bucket(&project)?);
+            std::fs::create_dir_all(&dir)?;
+            let event = serde_json::json!({"sessionId":thread,"cwd":project,"type":"user","message":{"role":"user","content":"Test input"}});
+            let reply = serde_json::json!({"sessionId":thread,"cwd":project,"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Finished."}],"stop_reason":"end_turn"}});
+            std::fs::write(
+                dir.join(format!("{thread}.jsonl")),
+                format!("{event}\n{reply}\n"),
+            )?;
+            saved.verify(&self.journal.session)?;
+        }
+        let tools = Tools::scripted(&project);
+        {
+            let mut listener = tools.claude.lock().unwrap();
+            listener.thread = Some(thread.into());
+            listener.fresh = !resumed;
+        }
+        self.journal.keep_tools(Some(tools));
+        self.journal.state.lock().unwrap().archive.resume = Some(saved);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Journal {
+    pub(crate) fn assert_quiet_mail_ready(&self) {
+        let gate = self.check_idle(true);
+        let ready = self.idle_for_mail();
+        let state = self.state.lock().unwrap();
+        assert!(
+            ready,
+            "mail gate {gate:?}, status {:?}, report {:?}, open {}, prompt {:?}/{:?}, hint {:?}, rev {:?}, unread {}, entry {:?}, settled {}, tools {}, input {}",
+            state.reported,
+            state.evidence.report(state.archive.progress.report()),
+            state.open,
+            state.status,
+            state.screen,
+            state.claude_hint,
+            state.observed,
+            state.unread.is_some(),
+            state.need,
+            state.evidence.allows_idle_hint(),
+            self.accepts_agent_mail(),
+            self.port.has_personal_input()
+        );
+    }
+
+    pub(crate) fn claude_suggestion_for_test(
+        &self,
+        program: &super::scripted::Program,
+        hint: &str,
+    ) {
+        use super::scripted::screen;
+        let edge = "─".repeat(150);
+        let mut frame = screen(&format!(
+            "{}● Finished.\n{edge}\n❯ {hint}\n{edge}\n  ? for shortcuts",
+            "\n".repeat(27)
+        ));
+        frame.cursor = Some((2, 29));
+        for c in &mut frame.rows[29][2..] {
+            c.style.flags = togle_session::CellStyle::FAINT;
+        }
+        program.act(|_| {});
+        *program.hold() = frame;
+        self.stays();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -145,6 +241,11 @@ mod tests {
         l.arm("thread", "b", true).unwrap();
         assert!(l.arm("thread", "a", false).is_err());
         assert!(l.arm("other", "b", true).is_err());
+        l.arm("thread", "b", false).unwrap();
+        assert!(l.listening());
+        l.heartbeat = None;
+        assert!(!l.listening());
+        assert!(l.arm("thread", "a", false).is_err());
         l.arm("thread", "b", false).unwrap();
         assert!(l.listening());
         // A sleep or a long idle interval invalidates the liveness signal

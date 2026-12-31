@@ -1,6 +1,8 @@
 //! Which sessions work together, and what they wrote to each other, as this
 //! computer keeps it. The rules here need no running agent.
 pub(crate) mod edges;
+mod history;
+mod reminders;
 mod teams;
 use super::storage::{Kind, Record};
 use anyhow::{Context, Result, ensure};
@@ -51,11 +53,15 @@ pub(crate) struct Told {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Rights {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    wakeups: BTreeMap<String, reminders::Budget>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     edges: BTreeMap<String, edges::Edge>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     teams: Vec<togle_session::teams::Team>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     goals: Vec<togle_session::teams::Goal>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pages: BTreeMap<usize, String>,
     // Preserve explicit opt-ins for older readers. Absence in that set used to
     // mean "never configured". A pause now needs its own durable record.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -140,9 +146,11 @@ pub(crate) struct Kept {
 
 impl Kept {
     pub fn can_signal(&self) -> bool {
+        !self.offered && !self.signalled && self.needs_pickup()
+    }
+
+    pub fn needs_pickup(&self) -> bool {
         (self.mailbox_only || self.wake == Wake::Quiet)
-            && !self.offered
-            && !self.signalled
             && !self.left
             && !self.letter.only_receipt
             && self.letter.to.key.host.is_none()
@@ -353,16 +361,22 @@ impl Book {
         if self.rights.is_none() {
             let check = |rights: &Rights| {
                 ensure!(
-                    rights.format == 1 && rights.grants.len() <= GRANTS,
+                    ((rights.format == 1 && rights.pages.is_empty()) || rights.format == 2)
+                        && rights.grants.len() <= GRANTS,
                     "Invalid rights"
                 );
                 Ok(())
             };
             let kept = Record::new(&self.root, Kind::Rights, "").read(check)?;
-            self.rights = Some(kept.unwrap_or(Rights {
+            let mut rights = kept.unwrap_or(Rights {
                 format: 1,
                 ..Rights::default()
-            }));
+            });
+            rights.read_history(&self.root)?;
+            // The host may have stopped between reserving a private
+            // handoff and committing the worker. There is no task to run.
+            rights.drop_unassigned();
+            self.rights = Some(rights);
         }
         self.rights
             .as_ref()
@@ -370,8 +384,8 @@ impl Book {
     }
 
     /// Nothing counts before it is on the disk.
-    fn keep_rights(&mut self, rights: Rights) -> Result<()> {
-        Record::new(&self.root, Kind::Rights, "").write(&rights)?;
+    fn keep_rights(&mut self, mut rights: Rights) -> Result<()> {
+        rights.write_index(&self.root)?;
         self.rights = Some(rights);
         Ok(())
     }
@@ -500,20 +514,13 @@ impl Book {
         if self.rights()?.grants.iter().any(hit)
             || !self.rights()?.automatic.is_disjoint(gone)
             || !self.rights()?.pickup_paused.is_disjoint(gone)
-            || self
-                .teams()?
-                .iter()
-                .any(|t| t.members.iter().any(|m| gone.contains(&m.session)))
         {
             let mut rights = self.rights()?.clone();
             rights.automatic.retain(|id| !gone.contains(id));
             rights.pickup_paused.retain(|id| !gone.contains(id));
-            rights
-                .teams
-                .retain(|t| !t.members.iter().any(|m| gone.contains(&m.session)));
-            rights
-                .goals
-                .retain(|g| rights.teams.iter().any(|t| t.id == g.team));
+            // Archiving a session retires its grants, not an entire team.
+            // Keep owner history and the exact unavailable seat. Host
+            // membership is rechecked for every offer and assignment.
             rights.grants.retain(|grant| !hit(grant));
             self.keep_rights(rights)?;
         } else if gone.is_empty() || !self.all()?.routes.iter().any(retired) {

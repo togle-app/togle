@@ -103,8 +103,67 @@ pub struct Activity {
     #[serde(default)]
     pub revoked: bool,
 }
+/// The host still tracks work and receipts by request. A room is the
+/// saved team itself. A direct delegation stays in the lead's own thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Channel {
+    #[default]
+    Legacy,
+    Room,
+    Direct,
+    /// A status or stop action handled by the host. Never agent input.
+    Notice,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomCommand {
+    Status,
+    Stop,
+    StopAll,
+}
+
+impl RoomCommand {
+    /// Only unambiguous whole-message controls bypass the lead. In
+    /// particular, "stop after the tests" must reach the lead intact.
+    pub fn parse(text: &str) -> Option<Self> {
+        let words = text
+            .trim()
+            .trim_end_matches(['.', '!', '?'])
+            .to_ascii_lowercase();
+        match words.as_str() {
+            "status"
+            | "what's the status"
+            | "what’s the status"
+            | "what is the status"
+            | "team status" => Some(Self::Status),
+            "stop" | "stop that" | "cancel that" => Some(Self::Stop),
+            "stop all" | "stop all team work" => Some(Self::StopAll),
+            _ => None,
+        }
+    }
+}
+
+/// Only a work indicator is shared with the room. A direct request and
+/// its result stay in the lead session.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomInfo {
+    pub direct: Vec<PrivateWork>,
+    pub waiting: Vec<(String, String)>,
+    pub attention: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateWork {
+    pub id: String,
+    pub roles: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
+    #[serde(default)]
+    pub channel: Channel,
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
@@ -124,8 +183,28 @@ pub struct Context {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalMail {
+    #[serde(default)]
+    pub channel: Channel,
+    #[serde(default)]
+    pub team_name: String,
+    /// Previous exchanges in this room only, oldest first. No private
+    /// CLI transcript, worker evidence or other team's requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<Exchange>,
     pub context: Context,
     pub text: String,
+    pub members: Vec<(String, String, u8)>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exchange {
+    pub message: String,
+    pub reply: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedTeam {
+    pub id: String,
+    pub name: String,
+    pub revision: u64,
     pub members: Vec<(String, String, u8)>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

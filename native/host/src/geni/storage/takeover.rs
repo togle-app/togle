@@ -116,7 +116,12 @@ impl Geni {
             Kind::Skills => skills::take_over(&record),
             Kind::Goal => goals::take_over(&record),
             Kind::Checks => checks::take_over(&record),
-            Kind::Connections | Kind::Teams | Kind::Talk | Kind::Rights | Kind::Letters => Ok(()),
+            Kind::Connections
+            | Kind::Teams
+            | Kind::Talk
+            | Kind::Rights
+            | Kind::TeamHistory
+            | Kind::Letters => Ok(()),
         };
     }
 

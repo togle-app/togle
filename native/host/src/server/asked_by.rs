@@ -91,7 +91,7 @@ pub fn an_agent_may(action: &Action) -> bool {
         // An update. The host refuses it while something still runs.
         | Action::Shutdown => true,
         Action::Plans { .. } | Action::AccountPlan { .. } => action.only_looks(),
-        Action::SessionPartners { request } => !request.decides() && !matches!(request,togle_session::collab::Request::Open{..}),
+        Action::SessionPartners { request } => !request.decides() && !matches!(request,togle_session::collab::Request::Open{..} | togle_session::collab::Request::TeamRooms{..}),
         Action::GeniRoom { request } => request.looks(),
         Action::GeniSessions { request } => matches!(
             request,
@@ -566,6 +566,17 @@ mod tests {
                 send: true,
             }),
             partners(Request::Tools { on: Some(true) }),
+            partners(Request::TeamRooms {
+                selected: None,
+                lead: None,
+                before: None,
+            }),
+            partners(Request::TeamMessage {
+                team: "crew".into(),
+                revision: 1,
+                id: "mine".into(),
+                text: "Do this".into(),
+            }),
             workers(Some(false)),
             manage(geni_manage::Command::Pause { paused: false }),
             manage(geni_manage::Command::Workers {

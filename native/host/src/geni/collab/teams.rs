@@ -1,13 +1,36 @@
 //! A goal and the revision approved for it live in the encrypted rights
 //! record. No attempt, edit or cancellation takes effect before a save.
-use super::Book;
+use super::{Book, Rights};
 use anyhow::{Context, Result, ensure};
 use togle_session::{
     collab::{check, own_id},
-    teams::{Goal, Mode, Stage, Team},
+    teams::{Channel, Goal, Mode, RoomCommand, Stage, Team},
 };
 
+impl Rights {
+    /// A direct request is prepared and assigned in the same host call.
+    /// A failure before the first assignment can leave only this final
+    /// reservation. No room message or accepted assignment is removed.
+    pub(super) fn drop_unassigned(&mut self) -> bool {
+        if self.goals.last().is_some_and(|g| {
+            g.channel == Channel::Direct && g.stage == Stage::Confirmed && g.activity.is_empty()
+        }) {
+            self.goals.pop();
+            return true;
+        }
+        false
+    }
+}
+
 impl Book {
+    pub(crate) fn discard_unassigned(&mut self) -> Result<()> {
+        let mut rights = self.rights()?.clone();
+        if rights.drop_unassigned() {
+            self.keep_rights(rights)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn teams(&mut self) -> Result<&[Team]> {
         Ok(&self.rights()?.teams)
     }
@@ -69,7 +92,7 @@ impl Book {
                 });
             if same {
                 for g in &mut rights.goals {
-                    if g.team == old.id && g.revision == old.revision {
+                    if g.stage.open() && g.team == old.id && g.revision == old.revision {
                         g.revision = team.revision;
                     }
                 }
@@ -99,14 +122,41 @@ impl Book {
     /// retry must not mint any new authority for an existing goal.
     pub(crate) fn start_goal(&mut self, goal: Goal) -> Result<bool> {
         ensure!(
-            own_id(&goal.id) && goal.stage == Stage::Pending,
+            own_id(&goal.id)
+                && goal.stage == Stage::Pending
+                && matches!(goal.channel, Channel::Room | Channel::Legacy),
             "Invalid goal ID."
         );
+        self.add_request(goal)
+    }
+
+    /// Called only after resolving a standing lead and a specific lower
+    /// member. Direct requests are never offered as messages in a room.
+    pub(crate) fn start_direct(&mut self, team: &Team, id: String, text: &str) -> Result<()> {
+        self.add_request(Goal {
+            sent_at: None,
+            channel: Channel::Direct,
+            id,
+            team: team.id.clone(),
+            revision: team.revision,
+            text: text.to_owned(),
+            stage: Stage::Confirmed,
+            summary: None,
+            activity: Vec::new(),
+        })?;
+        Ok(())
+    }
+
+    fn add_request(&mut self, mut goal: Goal) -> Result<bool> {
         check(&goal.text).map_err(anyhow::Error::msg)?;
         let mut rights = self.rights()?.clone();
         if let Some(prev) = rights.goals.iter().find(|g| g.id == goal.id) {
             ensure!(
-                prev.team == goal.team && prev.revision == goal.revision && prev.text == goal.text,
+                prev.team == goal.team
+                    && prev.revision == goal.revision
+                    && (prev.channel == goal.channel
+                        || prev.channel == Channel::Notice && goal.channel == Channel::Room)
+                    && prev.text == goal.text,
                 "This goal ID has already been used."
             );
             return Ok(false);
@@ -119,13 +169,27 @@ impl Book {
             "The team changed. Reopen it."
         );
         ensure!(
-            !rights
-                .goals
-                .iter()
-                .any(|g| g.team == goal.team && g.stage.open()),
+            goal.channel != Channel::Legacy
+                || !rights
+                    .goals
+                    .iter()
+                    .any(|g| g.team == goal.team && g.channel != Channel::Direct && g.stage.open()),
             "Finish or cancel the active goal first."
         );
-        ensure!(rights.goals.len() < 512, "Goal history is full.");
+        if goal.channel == Channel::Room
+            && let Some(command) = RoomCommand::parse(&goal.text)
+        {
+            // The reply and any revocation share one write and one ID.
+            // A lost response to Stop must never stop the next request.
+            goal.channel = Channel::Notice;
+            goal.stage = Stage::Finished;
+            goal.summary = Some(control(&mut rights.goals, &goal, command));
+        } else {
+            ensure!(
+                rights.goals.iter().filter(|g| g.stage.open()).count() < 512,
+                "Too many requests are still open. Your message was not sent."
+            );
+        }
         rights.goals.push(goal);
         self.keep_rights(rights)?;
         Ok(true)
@@ -175,7 +239,17 @@ impl Book {
             .context("Goal no longer active.")?;
         change(&mut g.activity)?;
         ensure!(g.activity.len() <= 64, "Too many assignments in one goal.");
+        Self::settle_direct(g);
         self.keep_rights(rights)
+    }
+
+    pub(super) fn settle_direct(g: &mut Goal) {
+        if g.channel == Channel::Direct
+            && !g.activity.is_empty()
+            && g.activity.iter().all(|a| a.result.is_some() || a.revoked)
+        {
+            g.stage = Stage::Finished;
+        }
     }
 
     pub(crate) fn transition(&mut self, ids: &[String], to: Stage) -> Result<()> {
@@ -206,5 +280,83 @@ impl Book {
             g.stage = to;
         }
         self.keep_rights(rights)
+    }
+}
+
+fn control(goals: &mut [Goal], post: &Goal, command: RoomCommand) -> String {
+    let mut open: Vec<_> = goals
+        .iter_mut()
+        .filter(|g| {
+            g.team == post.team
+                && g.stage.open()
+                && (g.channel != Channel::Direct || !g.activity.is_empty())
+        })
+        .collect();
+    if open.is_empty() {
+        return "Nothing is running or waiting in this team.".into();
+    }
+    if command == RoomCommand::Status {
+        let mut reply = Vec::new();
+        for g in open.iter().take(6) {
+            let roles: Vec<_> = g
+                .activity
+                .iter()
+                .filter(|a| !a.revoked && a.result.is_none())
+                .map(|a| a.role.as_str())
+                .collect();
+            let who = if roles.is_empty() {
+                "Lead".to_owned()
+            } else {
+                roles.join(", ").chars().take(100).collect()
+            };
+            let what = if g.channel == Channel::Direct {
+                "a private request".into()
+            } else {
+                let mut words: String = g
+                    .text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(88)
+                    .collect();
+                if g.text.chars().count() > 88 {
+                    words.push('…');
+                }
+                words
+            };
+            let state = match g.stage {
+                Stage::Confirmed => "In progress",
+                Stage::Offered => "Awaiting confirmation",
+                _ => "Queued",
+            };
+            let time = match post
+                .sent_at
+                .zip(g.sent_at)
+                .map(|(now, at)| now.saturating_sub(at) / 60_000)
+            {
+                Some(0) => " · sent just now".into(),
+                Some(minutes) => format!(" · sent {minutes} min ago"),
+                None => String::new(),
+            };
+            reply.push(format!("{state} · {who} · {what}{time}"));
+        }
+        if open.len() > 6 {
+            reply.push(format!("And {} more.", open.len() - 6));
+        }
+        return reply.join("\n");
+    }
+    if command == RoomCommand::Stop && open.len() > 1 {
+        return "Which request? Choose Stop or Remove beside the one you mean. Everything is still running or queued.".into();
+    }
+    let mut started = false;
+    for g in &mut open {
+        started |= matches!(g.stage, Stage::Confirmed | Stage::Offered);
+        g.stage = Stage::Cancelled;
+    }
+    if started {
+        "Stopped further delegation. Commands already running may finish.".into()
+    } else {
+        "Removed from the queue.".into()
     }
 }

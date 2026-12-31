@@ -2,6 +2,7 @@
 mod actions;
 #[cfg(test)]
 mod checks;
+pub(super) mod room;
 use super::{Panel, Press, Request};
 use actions::Saving;
 use egui::{Context, Id, Ui};

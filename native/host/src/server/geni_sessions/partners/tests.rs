@@ -6,6 +6,7 @@ use super::{
     *,
 };
 use crate::{local, server::Host, workspace::Workspace};
+mod standing;
 use std::{
     fs,
     sync::atomic::{AtomicU32, Ordering},
@@ -56,6 +57,7 @@ fn automatic_sample_edits_are_scoped_to_one_confirmed_attempt() -> Result<()> {
             d.host.goal_status(lead, "copy".into(), false, true)?;
             let original = "const label = 'Inbox';\n";
             let sample = |id: &str, goal: &str, worker: u64| Call::AssignTask {
+                team: None,
                 session: name(&Key::here(worker)),
                 text: "Suggest clearer copy".into(),
                 goal: Some(goal.into()),
@@ -313,6 +315,7 @@ fn inbox_goal_one_answer() -> Result<()> {
                         "peer",
                         None,
                         Some("inbox".into()),
+                        None,
                         None
                     )
                     .is_err()
@@ -330,6 +333,7 @@ fn inbox_goal_one_answer() -> Result<()> {
                     id,
                     None,
                     Some("inbox".into()),
+                    None,
                     None,
                 )?;
                 let task = mail(&mut d, worker).1.remove(0);
@@ -445,6 +449,7 @@ fn assignments_keep_the_leader_and_never_switch_worker_permissions() -> Result<(
             j.set_yolo(on, j.chat().yolo.version)
         };
         let assign = |to: u64, id: &str, parent: Option<&str>| Call::AssignTask {
+            team: None,
             sample: None,
             goal: parent.is_none().then(|| "goal1".into()),
             session: name(&Key::here(to)),

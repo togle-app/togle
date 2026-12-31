@@ -56,6 +56,10 @@ struct Transcript {
     /// Only a person's message submitted in an attached editor ends a stop.
     /// An Enter in an approval, a paste or a host write doesn't count.
     terminal_message: Option<u64>,
+    /// The current turn came from the person, not a notification. Never
+    /// restored across launches and never inferred from transcript text.
+    #[cfg(feature = "geni-api")]
+    personal_turn: bool,
     interrupted: Option<std::time::SystemTime>,
     /// Someone typed, or the agent got a message.
     used: bool,
@@ -514,7 +518,7 @@ impl AgentPort {
         observed: u64,
         send: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
-        let output = self.transcript.lock().unwrap();
+        let mut output = self.transcript.lock().unwrap();
         anyhow::ensure!(
             output.still(observed)
                 && !output.manual_edit
@@ -525,7 +529,18 @@ impl AgentPort {
                 && output.exit_code.is_none(),
             "The prompt changed"
         );
+        output.personal_turn = false;
         send()
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn personal_turn(&self) -> bool {
+        self.transcript.lock().unwrap().personal_turn
+    }
+
+    #[cfg(feature = "geni-api")]
+    pub(crate) fn set_personal_turn(&self, personal: bool) {
+        self.transcript.lock().unwrap().personal_turn = personal;
     }
 
     pub(crate) fn reserve_chat(&self) -> Result<ChatWrite> {
@@ -1041,7 +1056,12 @@ fn a_slow_look_does_not_cut_a_key() -> Result<()> {
     let typed = process.as_agent(Provider::Claude, Renderer::drawn(empty));
     let agent = process.agent();
     let began = Instant::now();
-    process.line.send(agent, b"\x1b".to_vec(), None, None)?;
+    // A lone Escape now depends on what Claude is showing. The first
+    // attempt must request a look without passing part of the key on.
+    let retry = process.line.send(agent, b"\x1b".to_vec(), None, None);
+    assert!(retry.unwrap_err().is::<LookFirst>());
+    assert!(typed.try_recv().is_err());
+    process.send(b"\x1b".to_vec())?;
     let look = Look {
         began,
         ..process.line.look(Provider::Claude, None)
@@ -1917,9 +1937,19 @@ impl Line {
             // Commit the line only after the PTY accepted the write. On a
             // full queue the same sequence can safely be tried again.
             if !filtered.bytes.is_empty() {
-                self.enqueue_checked(&mut output, filtered.bytes, filtered.editing, retry)?;
+                self.enqueue_checked(
+                    &mut output,
+                    filtered.bytes,
+                    filtered.editing,
+                    retry,
+                    filtered.dismissal,
+                )?;
                 if filtered.message {
                     output.terminal_message = Some(output.entered);
+                    #[cfg(feature = "geni-api")]
+                    {
+                        output.personal_turn = true;
+                    }
                 }
             }
             // A split marker can be accepted without producing any bytes.
@@ -1937,7 +1967,7 @@ impl Line {
         }
         let mut output = self.transcript.lock().unwrap();
         let cancelled = output.manual_edit && bytes == [3];
-        self.enqueue_checked(&mut output, bytes, Some(!submitted), retry)?;
+        self.enqueue_checked(&mut output, bytes, Some(!submitted), retry, false)?;
         if cancelled && let Some(renderer) = &self.renderer {
             renderer.cancel_line();
         }
@@ -1955,7 +1985,13 @@ impl Line {
 
     #[cfg(test)]
     fn enqueue(&self, bytes: Vec<u8>, editing: Option<bool>) -> Result<()> {
-        self.enqueue_checked(&mut self.transcript.lock().unwrap(), bytes, editing, None)
+        self.enqueue_checked(
+            &mut self.transcript.lock().unwrap(),
+            bytes,
+            editing,
+            None,
+            false,
+        )
     }
 
     fn enqueue_checked(
@@ -1964,9 +2000,10 @@ impl Line {
         bytes: Vec<u8>,
         editing: Option<bool>,
         retry: Option<&InputFull>,
+        dismissal: bool,
     ) -> Result<()> {
         // A longer sequence that starts with Escape is another key.
-        let interrupts = bytes == b"\x1b" || bytes.contains(&3);
+        let interrupts = bytes == b"\x1b" && !dismissal || bytes.contains(&3);
         let enters = enters(&bytes);
         self.check_input(output, retry)?;
         let next = output
@@ -1993,6 +2030,10 @@ impl Line {
         }
         output.entered = output.entered.wrapping_add(enters.into());
         if interrupts {
+            #[cfg(feature = "geni-api")]
+            {
+                output.personal_turn = false;
+            }
             output.interrupts = output.interrupts.wrapping_add(1);
             output.terminal_message = None;
             output.interrupted = Some(std::time::SystemTime::now());

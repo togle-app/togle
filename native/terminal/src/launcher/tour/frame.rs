@@ -17,13 +17,14 @@ pub fn answer(_work: &mut Work, _name: &str, _action: &Value) -> Option<Value> {
     None
 }
 
-const PAGES: [(&str, Page, Key); 6] = [
+const PAGES: [(&str, Page, Key); 7] = [
     ("Today", Page::Today, Key::Num1),
     ("Tasks", Page::Tasks, Key::Num2),
     ("Sessions", Page::Sessions, Key::Num3),
     ("Inbox", Page::Inbox, Key::Num4),
     ("Calendar", Page::Meetings, Key::Num5),
     ("Devices", Page::Devices, Key::Num6),
+    ("Teams", Page::Teams, Key::Num7),
 ];
 
 impl Tour {

@@ -33,6 +33,8 @@ pub(super) enum Kind {
     Talk,
     /// Which sessions work together.
     Rights,
+    /// Immutable, sealed pages of completed team requests.
+    TeamHistory,
     /// What they wrote to each other.
     Letters,
 }
@@ -79,6 +81,14 @@ impl Kind {
                     words: "the rights between sessions",
                     plain: None,
                     limit: 1024 * KB,
+                };
+            }
+            Self::TeamHistory => {
+                return Shape {
+                    file: "team-history",
+                    words: "team history",
+                    plain: None,
+                    limit: 16 * 1024 * KB,
                 };
             }
             Self::Letters => {

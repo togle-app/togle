@@ -8,6 +8,7 @@ use togle_session::{
 };
 
 pub fn draw(studio: &Studio) {
+    rooms(studio);
     let checks = Party {
         key: Key {
             host: Some("test-machine".into()),
@@ -85,6 +86,81 @@ pub fn draw(studio: &Studio) {
                     problem: None,
                 },
             );
+        });
+    }
+}
+
+fn rooms(studio: &Studio) {
+    use togle_native_terminal::pages::partners::TeamRooms;
+    use togle_session::teams::{Candidate, Channel, Goal, Member, Setup, Stage, Team};
+    let mut data = Setup::default();
+    let mut team = Team {
+        id: "release".into(),
+        revision: 1,
+        name: "Friday release".into(),
+        members: vec![],
+    };
+    for (id, title, role, level) in [
+        (1, "Product", "Lead", 0),
+        (2, "Storefront", "Engineer", 1),
+        (3, "Release checks", "Reviewer", 1),
+    ] {
+        data.candidates.push(Candidate {
+            address: None,
+            session: id,
+            title: title.to_owned(),
+            account: Some("Work".into()),
+            provider: if id == 1 {
+                Provider::Claude
+            } else {
+                Provider::Codex
+            },
+            running: true,
+            enabled: true,
+            tools: true,
+            attached: true,
+        });
+        team.members.push(Member {
+            session: id,
+            role: role.into(),
+            level,
+            prompt: format!("You are the {role} for this team."),
+            ..Member::default()
+        });
+    }
+    data.teams.push(team.clone());
+    let mut second = team.clone();
+    second.id = "mobile".into();
+    second.name = "Mobile".into();
+    second.members.pop();
+    data.teams.push(second);
+    for (i,(text,answer)) in [
+        ("Can I tell Maya that the export is fixed?",Some("The local tests passed. Staging still shows the previous build, so I’d wait for the new run.")),
+        ("Ask Release checks to try the latest build and tell me what changed.",Some("The new run passed in Tokyo and Berlin. New York still shows yesterday’s date.")),
+        ("Have Storefront look at New York.",None),
+    ].into_iter().enumerate(){
+        data.goals.insert(0,Goal{sent_at:None,channel:Channel::Room,id:format!("message-{i}"),team:team.id.clone(),
+            revision:1, text:text.into(),stage:if answer.is_some(){Stage::Finished}else{Stage::Confirmed},
+            summary:answer.map(str::to_owned),activity:vec![]});
+    }
+    for (name, size, empty) in [
+        ("desk-team-chat", [1120., 725.], false),
+        ("narrow-team-chat", [365., 640.], false),
+        ("small-team-chat", [320., 420.], false),
+        ("saved-team-chat", [950., 618.], true),
+    ] {
+        let mut preview = data.clone();
+        if empty {
+            preview.goals.clear();
+        }
+        let mut rooms = TeamRooms::default();
+        rooms.refreshed(&preview, false, !empty);
+        studio.shot(sized(name, size), |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    rooms.show(ui, &preview, false, None);
+                });
         });
     }
 }

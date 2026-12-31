@@ -567,7 +567,9 @@ impl Pair {
             .seen
             .retain(|(id, _), _| *id != me);
         match self.tool(me, Call::ListSessions {}) {
-            Answer::Sessions { sessions, missing } => (sessions.len(), missing),
+            Answer::Sessions {
+                sessions, missing, ..
+            } => (sessions.len(), missing),
             other => panic!("Expected sessions, got {other:?}"),
         }
     }
@@ -639,6 +641,7 @@ fn the_other_computer_has_the_last_word(pair: &mut Pair) -> (u64, u64) {
     }
     pair.here.host.leading.partners.far.seen.insert(slot, saved);
     let task = Call::AssignTask {
+        team: None,
         sample: None,
         goal: None,
         session: name(&key(laptop(), two)),
@@ -1673,6 +1676,7 @@ fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> R
         assert_eq!(host.offer_goals(b)?[0].members[1].0, address);
         host.goal_status(b, "goal".into(), false, true)?;
         let assign = |id: &str, text: &str| Call::AssignTask {
+            team: None,
             sample: None,
             session: address.clone(),
             goal: Some("goal".into()),
@@ -1689,6 +1693,39 @@ fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> R
             Answer::PairedTask(r) => r,
             other => panic!("{other:?}"),
         };
+        // A private request in the lead's own session can reach the
+        // saved paired member without opening or borrowing the room.
+        let direct = || Call::AssignTask {
+            team: None,
+            goal: None,
+            sample: None,
+            parent: None,
+            session: address.clone(),
+            text: "Verify setup".into(),
+            id: "direct".into(),
+        };
+        pair.there.host.cli[&b].simulate_personal_turn();
+        let direct_work = report(b_call(&mut pair, direct())).work;
+        let remote_op = |phase, text| op(&direct_work, phase, text);
+        assert_eq!(
+            report(pair.tool(a, remote_op(Phase::Pickup, None)))
+                .text
+                .as_deref(),
+            Some("Verify setup")
+        );
+        report(pair.tool(a, remote_op(Phase::Confirm, None)));
+        report(pair.tool(a, remote_op(Phase::Complete, Some("Setup works"))));
+        let completed = report(b_call(&mut pair, remote_op(Phase::Status, None)));
+        assert_eq!(completed.stage, Stage::Completed);
+        assert_eq!(completed.text.as_deref(), Some("Setup works"));
+        assert_eq!(report(b_call(&mut pair, direct())).work, direct_work);
+        let results = pair.there.host.paired_results(b)?;
+        assert_eq!(results.len(), 1);
+        assert_ne!(results[0], "goal");
+        // A lookup may be repeated after a lost response. It must not wake the lead again.
+        assert!(pair.there.host.paired_notices()?.is_empty());
+        assert_eq!(pair.there.host.paired_results(b)?, results);
+        assert_eq!(pair.there.host.setup(b)?.goals.len(), 1);
         let offered = report(b_call(&mut pair, assign("w", "Review")));
         let w = offered.work.clone();
         let first = |phase, text| op(&w, phase, text);
@@ -1751,7 +1788,10 @@ fn a_paired_effect_is_counted_once_at_the_origin_even_after_a_lost_answer() -> R
         *book = crate::geni::collab::Book::new(book.root());
         let done = report(b_call(&mut pair, first(Phase::Status, None)));
         assert_eq!(done.count, 1);
-        assert_eq!(pair.there.host.paired_results(b)?, ["goal"]);
+        let recorded = pair.there.host.paired_results(b)?;
+        assert_eq!(recorded.len(), 2);
+        assert!(recorded.contains(&results[0]));
+        assert!(recorded.iter().any(|id| id == "goal"));
         assert!(pair.there.host.paired_notices()?.is_empty());
         assert_eq!(done.text.as_deref(), Some("Done"));
         pair.line = Line::Works;

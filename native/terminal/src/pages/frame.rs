@@ -21,16 +21,18 @@ pub enum Tab {
     Inbox,
     Calendar,
     Devices,
+    Teams,
 }
 
 impl Tab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Today,
         Self::Tasks,
         Self::Sessions,
         Self::Inbox,
         Self::Calendar,
         Self::Devices,
+        Self::Teams,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -41,6 +43,7 @@ impl Tab {
             Self::Inbox => "Inbox",
             Self::Calendar => "Calendar",
             Self::Devices => "Devices",
+            Self::Teams => "Teams",
         }
     }
 
@@ -52,6 +55,7 @@ impl Tab {
             Self::Inbox => Symbol::Inbox,
             Self::Calendar => Symbol::Calendar2,
             Self::Devices => Symbol::Both,
+            Self::Teams => Symbol::Hash,
         }
     }
 
@@ -89,10 +93,12 @@ mod tests {
 
     #[test]
     fn neither_navigation_lists_the_sessions_a_second_time() {
-        use Tab::{Calendar, Devices, Inbox, Tasks, Today};
+        use Tab::{Calendar, Devices, Inbox, Tasks, Teams, Today};
         let wide: Vec<_> = Tab::listed(false).collect();
-        assert_eq!(wide, [Today, Tasks, Inbox, Calendar, Devices]);
+        assert_eq!(wide, [Today, Tasks, Inbox, Calendar, Devices, Teams]);
         let narrow: Vec<_> = Tab::listed(true).collect();
-        assert_eq!(narrow, [Today, Tasks, Inbox, Calendar]);
+        assert_eq!(narrow, [Today, Tasks, Inbox, Calendar, Teams]);
+        assert_eq!(Teams.number(), 7);
+        assert_eq!(Devices.number(), 6);
     }
 }

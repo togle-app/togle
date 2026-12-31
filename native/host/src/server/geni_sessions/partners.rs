@@ -107,11 +107,13 @@ fn line(text: &str) -> String {
 fn sent(kept: &Kept, host: &Host) -> Sent {
     let note = match &kept.letter.receipt {
         Receipt::Held { why } => Some(why.for_agent().to_owned()),
+        Receipt::Waiting if kept.letter.to.key.host.is_none() && host.leading.partners.book.reminders_spent(&format!("m:{}", kept.letter.id)) =>
+            Some("No receipt after three pickup attempts. The message is saved. Open the receiving session to check it.".into()),
         Receipt::Waiting if kept.offered => Some(
             "Pickup was attempted. The recipient has not confirmed the response. Do not resend.".into(),
         ),
         Receipt::Waiting if kept.letter.only_receipt => Some("Available through check_messages. This receipt does not wake the other session.".into()),
-        Receipt::Waiting if kept.signalled => Some("Automatic pickup was attempted. Waiting for the agent to check messages. No automatic retry.".into()),
+        Receipt::Waiting if kept.signalled => Some("Waiting for the agent to check messages. Only the quiet notification can repeat.".into()),
         Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.mail_policy_blocked())=>Some("Automatic command approval blocks automatic pickup. Check messages manually.".into()),
         Receipt::Waiting if kept.letter.to.key.host.is_none() && host.cli.get(&kept.letter.to.key.session).is_some_and(|j|j.has_pickup()) => Some("Queued. If pickup is enabled, the agent can read it when idle.".into()),
         Receipt::Waiting if kept.mailbox_only => Some(QUIET.into()),
@@ -288,13 +290,21 @@ impl Host {
                 replace,
             } => self.stage_edit(me, &message, &find, &replace),
             Call::AssignTask {
+                team,
                 sample,
                 goal,
                 session,
                 text,
                 id,
                 parent,
-            } => self.assign_task(me, &session, &text, &id, parent, goal, sample),
+            } => {
+                let direct = parent.is_none() && goal.is_none();
+                let result = self.assign_task(me, &session, &text, &id, parent, goal, team, sample);
+                if direct && result.is_err() {
+                    self.leading.partners.book.discard_unassigned()?;
+                }
+                result
+            }
             Call::EscalateTask { message, text, id } => {
                 self.escalate_task(me, &message, &text, &id)
             }
@@ -363,6 +373,7 @@ impl Host {
     fn list_partners(&mut self, me: u64) -> Result<Answer> {
         Ok(Answer::Sessions {
             sessions: self.partners_seen(me)?,
+            leading: self.teams_led(me)?,
             missing: Vec::new(),
         })
     }
@@ -922,7 +933,8 @@ impl Host {
             return Ok(false);
         }
         let mut pending: BTreeMap<u64, std::collections::BTreeSet<String>> = BTreeMap::new();
-        let mut uncertain = std::collections::BTreeSet::new();
+        let now = now_millis();
+        let mut reminders: BTreeMap<u64, Vec<String>> = BTreeMap::new();
         for kept in self.leading.partners.book.open()? {
             let session = kept.letter.to.key.session;
             if kept.letter.to.key.host.is_some()
@@ -930,27 +942,33 @@ impl Host {
             {
                 continue;
             }
-            if kept.offered || kept.signalled {
-                uncertain.insert(session);
-                continue;
-            }
             if self.leading.partners.tasks.contains_key(&kept.letter.id)
                 && !self.active_task(&kept.letter.id)?
             {
                 continue;
             }
-            if kept.can_signal()
+            if kept.needs_pickup()
                 && self.leading.partners.book.automatic(session)?
                 && self.can_collect(&kept)?
                 && self.writes_here(&kept.letter.from.key)? == Some(true)
             {
-                pending.entry(session).or_default().insert(kept.letter.id);
+                if kept.can_signal() {
+                    pending.entry(session).or_default().insert(kept.letter.id);
+                } else {
+                    let key = format!("m:{}", kept.letter.id);
+                    if self.leading.partners.book.reminder_due(&key, now)? {
+                        reminders.entry(session).or_default().push(key);
+                    }
+                }
             }
         }
         let mut goals: BTreeMap<u64, Vec<String>> = BTreeMap::new();
         for (session, goal) in self.goal_wakes()? {
-            if goal.stage == Stage::Signalled {
-                uncertain.insert(session);
+            if matches!(goal.stage, Stage::Signalled | Stage::Offered) {
+                let key = format!("t:{}", goal.id);
+                if self.leading.partners.book.reminder_due(&key, now)? {
+                    reminders.entry(session).or_default().push(key);
+                }
                 continue;
             }
             pending.entry(session).or_default();
@@ -967,12 +985,20 @@ impl Host {
                 pending.entry(session).or_default();
             }
         }
+        for &session in reminders.keys() {
+            pending.entry(session).or_default();
+        }
         for (session, ids) in pending {
-            if uncertain.contains(&session) || self.profile_hidden(session) {
+            if self.profile_hidden(session) {
                 continue;
             }
             let ready = if let Some((me, _)) = hook {
-                if me != session || !self.cli[&session].has_pickup() {
+                if me != session
+                    || !self
+                        .cli
+                        .get(&session)
+                        .is_some_and(|j| j.has_pickup() && j.idle_for_mail())
+                {
                     continue;
                 }
                 None
@@ -981,8 +1007,26 @@ impl Host {
             } else {
                 continue;
             };
-            // Fresh eligibility above, checked under the host lock. Persist
-            // uncertainty first. A crash at either boundary cannot retry.
+            // The wake contains no work. Coalesce the outstanding notices
+            // into a single, freshly validated provider call. A stale offer
+            // cannot absorb later work or re-arm a previously offered body.
+            let fresh: Vec<_> = ids
+                .iter()
+                .map(|id| format!("m:{id}"))
+                .chain(
+                    goals
+                        .get(&session)
+                        .into_iter()
+                        .flatten()
+                        .map(|id| format!("t:{id}")),
+                )
+                .collect();
+            let due = reminders.remove(&session).unwrap_or_default();
+            let reserved = self
+                .leading
+                .partners
+                .book
+                .reserve_reminders(&fresh, &due, now)?;
             if let Some(batch) = goals.get(&session) {
                 self.leading
                     .partners
@@ -1023,6 +1067,7 @@ impl Host {
                         .book
                         .transition(batch, Stage::Pending)?;
                 }
+                self.leading.partners.book.return_reminders(reserved)?;
             }
         }
         Ok(false)
@@ -1079,11 +1124,14 @@ impl Host {
             return Ok(Answer::Confirmed { message: id.into() });
         }
         ensure!(kept.letter.receipt == Receipt::Waiting, UNKNOWN_MESSAGE);
-        ensure!(
-            self.cli.get(&me).is_some_and(|j| j.agent_can_read()),
-            STOPPED
-        );
         if recover {
+            // Recovery discloses the body. A receipt for an existing
+            // offer does not. The recipient can acknowledge that offer
+            // during a redraw, pause or a pending turn from the person.
+            ensure!(
+                self.cli.get(&me).context(STOPPED)?.agent_can_read(),
+                "The session is paused or busy. Retry recovery when ready."
+            );
             return Ok(Answer::Recovered {
                 entry: self.mail_entry(me, &kept, false, false)?,
             });
@@ -1216,6 +1264,13 @@ impl Host {
             .map(|got| got.message.clone())
             .collect();
         self.leading.partners.book.offer(me, &ids)?;
+        if received
+            .iter()
+            .any(|m| m.new && !m.only_receipt && m.answers.is_none())
+            && let Some(j) = self.cli.get(&me)
+        {
+            j.received_agent_work();
+        }
         let mut sends: Vec<Sent> = mine
             .iter()
             .filter(|kept| kept.sent_by(me) && kept.change > after)
@@ -1293,6 +1348,20 @@ impl Host {
             }
             Request::Decide { message, send } => self.decide(&message, send),
             Request::SaveTeam { team, automatic } => self.save_local_team(team, automatic),
+            Request::TeamRooms {
+                selected,
+                lead,
+                before,
+            } => {
+                self.ask_paired();
+                self.team_rooms(selected.as_deref(), lead, before.as_deref())
+            }
+            Request::TeamMessage {
+                team,
+                revision,
+                id,
+                text,
+            } => self.room_message(team, revision, id, text),
             Request::StartGoal {
                 team,
                 revision,

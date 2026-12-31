@@ -68,6 +68,7 @@ enum Page {
     Inbox,
     Meetings,
     Devices,
+    Teams,
     /// The terminal of an agent.
     Agents,
     /// The same with the list of all sessions beside it. In a narrow window

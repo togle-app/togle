@@ -105,7 +105,7 @@ impl Launcher {
             Page::Tasks => Beside::Tasks,
             Page::Agents => Beside::Agents,
             Page::Devices => Beside::Devices,
-            Page::Today | Page::Sessions | Page::AiConnection => Beside::Other,
+            Page::Today | Page::Sessions | Page::Teams | Page::AiConnection => Beside::Other,
         }
     }
 

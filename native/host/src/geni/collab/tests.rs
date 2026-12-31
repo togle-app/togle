@@ -74,7 +74,84 @@ fn pickup_is_on_by_default_and_an_explicit_pause_survives_restart() -> Result<()
 }
 
 #[test]
-fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
+fn closed_room_pages_are_durable_and_archiving_a_seat_preserves_the_room() -> Result<()> {
+    use togle_session::teams::{Channel, Goal, Member, Stage, Team};
+    let mut desk = Desk::new();
+    let team = Team {
+        id: "crew".into(),
+        revision: 0,
+        name: "Crew".into(),
+        members: (1..=3)
+            .map(|id| Member {
+                session: id,
+                role: "Test".into(),
+                prompt: "Check".into(),
+                level: (id - 1) as u8,
+                ..Default::default()
+            })
+            .collect(),
+    };
+    desk.book.save_team(team, &[])?;
+    let roster = desk.book.teams()?[0].clone();
+    desk.book
+        .start_direct(&roster, "stale".into(), "Try again")?;
+    desk.book.discard_unassigned()?;
+    assert!(desk.book.goals()?.is_empty());
+    desk.book
+        .start_direct(&roster, "stale".into(), "After restart")?;
+    let mut desk = desk.restarted();
+    assert!(desk.book.goals()?.is_empty());
+    let mut rights = desk.book.rights()?.clone();
+    let post = |i| Goal {
+        sent_at: None,
+        channel: Channel::Room,
+        id: format!("post-{i}"),
+        team: "crew".into(),
+        revision: 1,
+        text: format!("Private test message {i}"),
+        stage: Stage::Pending,
+        summary: None,
+        activity: vec![],
+    };
+    for i in 0..530 {
+        let mut g = post(i);
+        if !matches!(i, 10 | 21 | 233) {
+            g.stage = Stage::Finished;
+            g.summary = Some(format!("Result {i}"));
+        }
+        rights.goals.push(g);
+    }
+    desk.book.keep_rights(rights)?;
+    let page = desk.book.rights()?.pages[&32].clone();
+    let path = Record::new(desk.root.path(), Kind::TeamHistory, &page).path();
+    let bytes = std::fs::read(&path)?;
+    assert!(!String::from_utf8_lossy(&bytes).contains("Private test message"));
+    desk.book.forget(&[3].into_iter().collect())?;
+    let mut desk = desk.restarted();
+    assert_eq!(desk.book.teams()?[0].members.len(), 3);
+    assert_eq!(desk.book.goals()?.len(), 530);
+    for (i, g) in desk.book.goals()?.iter().enumerate() {
+        assert_eq!(g.id, format!("post-{i}"));
+    }
+    assert!(!desk.book.start_goal(post(32))?);
+    assert!(desk.book.start_goal(post(530))?);
+    desk.book
+        .transition(&["post-10".into()], Stage::Cancelled)?;
+    let mut desk = desk.restarted();
+    assert_eq!(desk.book.goals()?[10].stage, Stage::Cancelled);
+    assert_eq!(desk.book.goals()?[32].summary.as_deref(), Some("Result 32"));
+    assert_eq!(desk.book.goals()?.len(), 531);
+    // A damaged sealed page must never be taken for an empty room.
+    std::fs::write(&path, b"incomplete test page")?;
+    let mut desk = desk.restarted();
+    assert!(desk.book.start_goal(post(32)).is_err());
+    std::fs::write(path, bytes)?;
+    assert!(!desk.book.start_goal(post(32))?);
+    Ok(())
+}
+
+#[test]
+fn automatic_pickup_is_one_durable_body_claim_for_both_senders() -> Result<()> {
     let mut desk = Desk::new();
     let book = &mut desk.book;
     let mut ids = BTreeSet::new();
@@ -89,7 +166,22 @@ fn automatic_pickup_is_one_durable_attempt_for_both_senders() -> Result<()> {
     book.signal_batch(3, &ids)?;
     book.unwritten_batch(3, &ids)?;
     book.signal_batch(3, &ids)?;
+    let keys: Vec<_> = ids.iter().map(|id| format!("m:{id}")).collect();
+    book.reserve_reminders(&keys, &[], 10)?;
     *book = Book::new(&book.root);
+    assert!(!book.reminder_due(&keys[0], 60_009)?);
+    assert!(book.reminder_due(&keys[0], 60_010)?);
+    let not_sent = book.reserve_reminders(&[], &keys, 60_010)?;
+    assert!(!book.reminder_due(&keys[0], 60_011)?);
+    book.return_reminders(not_sent)?;
+    book.reserve_reminders(&[], &keys, 60_010)?;
+    assert!(!book.reminder_due(&keys[0], 240_009)?);
+    assert!(book.reminder_due(&keys[0], 240_010)?);
+    book.reserve_reminders(&[], &keys, 240_010)?;
+    *book = Book::new(&book.root);
+    assert!(!book.reminder_due(&keys[0], u64::MAX)?);
+    assert!(book.reminders_spent(&keys[1]));
+    assert!(book.reserve_reminders(&[], &keys, 1_000_000).is_err());
     assert!(book.automatic(3)?);
     assert!(book.signal_batch(3, &ids).is_err());
     assert!(

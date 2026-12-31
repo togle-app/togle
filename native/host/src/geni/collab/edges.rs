@@ -118,6 +118,7 @@ impl Book {
                 .ok_or_else(|| anyhow::anyhow!("Missing activity."))?;
             row.result = next.result.clone();
             row.revoked = next.stage == Stage::Revoked;
+            Self::settle_direct(goal);
         }
         rights.edges.insert(work, next);
         self.keep_rights(rights)

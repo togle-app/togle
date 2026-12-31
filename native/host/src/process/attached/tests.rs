@@ -44,6 +44,30 @@ fn enter(provider: Provider, rows: &[&str]) -> Filtered {
 }
 
 #[test]
+fn claude_menu_escape_dismisses_without_claiming_a_stop_or_a_user_turn() {
+    let run = |lines: &[&str]| Keys::default().filter(Claude, b"\x1b", || Some(frame(lines)));
+    let closed = run(&[
+        "Select model",
+        "❯ 1. Default",
+        "Enter to confirm · Esc to cancel",
+    ]);
+    assert!(closed.dismissal);
+    assert_eq!(closed.bytes, b"\x1b");
+    assert!(!closed.message);
+    assert!(!run(&["Select model", "Working · Esc to interrupt"]).dismissal);
+    assert!(!run(&["Approve command?", "Enter to confirm · Esc to cancel"]).dismissal);
+    assert!(!run(&["Waiting"]).dismissal);
+    assert!(
+        !run(&[
+            "Select model",
+            "Esc to interrupt",
+            "Enter to confirm · Esc to cancel"
+        ])
+        .dismissal
+    );
+}
+
+#[test]
 fn only_submitting_a_real_cli_message_can_end_a_stop() {
     for (provider, mark) in [(Claude, "❯"), (Codex, "›")] {
         let editor = |words: &str| {

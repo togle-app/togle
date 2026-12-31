@@ -196,13 +196,14 @@ impl Keys {
     }
 }
 
-const NUMBERS: [Key; 6] = [
+const NUMBERS: [Key; 7] = [
     Key::Num1,
     Key::Num2,
     Key::Num3,
     Key::Num4,
     Key::Num5,
     Key::Num6,
+    Key::Num7,
 ];
 
 /// Takes a key out of the input, with the text that it types. A key that is

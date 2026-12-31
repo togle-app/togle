@@ -33,6 +33,7 @@ impl Page {
             Self::Inbox => Tab::Inbox,
             Self::Meetings => Tab::Calendar,
             Self::Devices => Tab::Devices,
+            Self::Teams => Tab::Teams,
         }
     }
 }
@@ -290,6 +291,7 @@ impl Launcher {
             Page::Inbox => self.show_inbox(ctx),
             Page::Meetings => self.show_meetings(ctx),
             Page::Devices => self.show_devices(ctx),
+            Page::Teams => self.show_teams(ctx),
             Page::Agents => self.show_session(ctx, covered, lead),
             Page::Sessions => {
                 if !self.focused() {

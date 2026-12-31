@@ -153,7 +153,12 @@ impl Host {
                     .any(|g| g.id == scope.goal
                         && g.revision == t.revision
                         && g.team == t.id
-                        && g.stage == togle_session::teams::Stage::Confirmed),
+                        && (g.stage == togle_session::teams::Stage::Confirmed
+                            // A direct task closes on completion. Its saved receipt
+                            // must remain readable, without opening a new assignment.
+                            || (g.channel == togle_session::teams::Channel::Direct
+                                && g.stage == togle_session::teams::Stage::Finished
+                                && g.activity.iter().any(|a| a.message == scope.work && a.result.is_some() && !a.revoked)))),
             EXPIRED
         );
         Ok(worker.clone())

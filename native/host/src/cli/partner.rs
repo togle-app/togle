@@ -122,6 +122,26 @@ impl Journal {
     pub(crate) fn simulate_task_stop(&self) {
         self.state.lock().unwrap().hold.stops += 1;
     }
+    #[cfg(test)]
+    pub(crate) fn simulate_personal_turn(&self) {
+        self.port.set_personal_turn(true);
+    }
+    #[cfg(test)]
+    pub(crate) fn simulate_mail_pause(&self) {
+        self.state
+            .lock()
+            .unwrap()
+            .hold
+            .wait_for_person(self.port.entered());
+    }
+
+    pub(crate) fn direct_turn(&self) -> bool {
+        self.port.personal_turn()
+    }
+
+    pub(crate) fn received_agent_work(&self) {
+        self.port.set_personal_turn(false);
+    }
 }
 
 impl TaskBinding {
@@ -249,7 +269,7 @@ impl Journal {
         if !self.accepts_agent_mail() || self.port.ended() || self.port.has_personal_input() {
             return None;
         }
-        let revision = self.check_update_idle().ok()?;
+        let revision = self.check_idle(true).ok()?;
         let state = self.state.try_lock().ok()?;
         let usage = state.archive.progress.usage();
         if state.was_stopped(&self.port)
@@ -263,6 +283,10 @@ impl Journal {
             return None;
         }
         Some(revision)
+    }
+
+    pub(crate) fn idle_for_mail(&self) -> bool {
+        self.mail_revision().is_some()
     }
 
     pub(crate) fn ready_for_mail(&self) -> Option<crate::codex::mail::Ready> {
@@ -316,12 +340,11 @@ impl Journal {
             .state
             .try_lock()
             .map_err(|_| anyhow::anyhow!("The agent is busy"))?;
+        // A Togle draft is separate from the CLI. Nothing below types or
+        // submits it. Pending viewer keys and the CLI editor are checked at
+        // the terminal under the same lock as the signal.
         anyhow::ensure!(
-            state.archive.draft.text.is_empty()
-                && state.archive.draft.images.is_empty()
-                && state.archive.draft.quote.is_none()
-                && !state.requests.asks()
-                && !state.was_stopped(&self.port),
+            !state.requests.asks() && !state.was_stopped(&self.port),
             "The agent is busy"
         );
         self.port.at_idle_prompt(revision, signal)
@@ -569,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn viewer_race_saved_second_viewer_draft() -> Result<()> {
+    fn silent_pickup_preserves_a_parked_second_viewer_draft() -> Result<()> {
         viewer_race_prompt(None)
     }
 
@@ -622,6 +645,13 @@ mod tests {
             assert!(viewers.send(2, seq, keys.to_vec(), type_keys).is_err());
         } else {
             j.draft("second viewer private draft".into(), None, 0)?;
+            viewers.release(2)?;
+            j.at_mail_prompt(|| book.offer(7, &ids))?;
+            assert!(j.check_update_idle().is_err());
+            assert_eq!(j.chat().draft.text, "second viewer private draft");
+            assert!(writer.try_recv().is_err());
+            assert!(book.offer(7, &ids).is_err());
+            return Ok(());
         }
         blocked();
         viewers.release(2)?;
@@ -669,9 +699,6 @@ mod tests {
                 blocked();
             }
             cli.program.act(|s| s.mode = Mode::Idle);
-        } else {
-            assert_eq!(j.chat().draft.text, "second viewer private draft");
-            j.draft(String::new(), None, j.chat().draft.version)?;
         }
         cli.stays();
         book.signal_batch(7, &ids)?;
@@ -945,6 +972,7 @@ mod tests {
         terminal.scripted_keys(b"\r");
         cli.until(|s| s.mode == Mode::Working);
         assert!(cli.journal.port.continued_after(0).is_some());
+        assert!(cli.journal.direct_turn());
         cli.later(3);
         assert_eq!(cli.sent(), ["Review the fix"]);
         cli.act(|s| s.mode = Mode::Idle);
@@ -1115,6 +1143,106 @@ mod tests {
         cli.until(|s| s.sent == ["Check first"]);
         cli.program.act(|s| s.mode = Mode::Idle);
         cli
+    }
+
+    fn quiet_claude(frame: togle_session::Frame, answered: bool) -> Cli {
+        use crate::cli::{
+            prompt::Prompt,
+            status::{Event, Report},
+            tools::Tools,
+        };
+        let cli = Cli::new(Mode::Idle);
+        let j = &cli.journal;
+        j.keep_tools(Some(Tools::scripted(cli.program.root.path())));
+        // Refresh the revision as well as the picture. No prior host Enter.
+        cli.program.act(|_| {});
+        *cli.program.hold() = frame;
+        cli.stays();
+        if answered {
+            j.state.lock().unwrap().activity.observe(
+                Prompt::Unknown,
+                false,
+                true,
+                Some(Report {
+                    event: Event::Answer,
+                    at: 0,
+                    position: 1,
+                }),
+                0,
+            );
+        }
+        cli
+    }
+
+    #[test]
+    fn quiet_claude_suggestion_can_wake_but_cannot_authorize_input_or_update() -> Result<()> {
+        let cli = quiet_claude(follow_up(), true);
+        let j = &cli.journal;
+        assert!(!j.port.last_input_was_host_enter());
+        assert!(j.check_update_idle().is_err());
+        let mut woke = false;
+        j.simulate_personal_turn();
+        j.at_mail_prompt(|| {
+            woke = true;
+            Ok(())
+        })?;
+        assert!(woke);
+        assert!(!j.direct_turn());
+        assert!(j.check_update_idle().is_err());
+        let saved = j.draft("Unsent".into(), None, 0)?;
+        j.at_mail_prompt(|| Ok(()))?;
+        assert_eq!(j.chat().draft.text, "Unsent");
+        assert!(j.check_update_idle().is_err());
+        j.draft(String::new(), None, saved.version)?;
+        let ready = j.mail_revision().unwrap();
+        cli.terminal().scripted_keys(b"my own input");
+        assert!(
+            j.port
+                .at_idle_prompt(ready, || panic!("stale revision"))
+                .is_err()
+        );
+        assert!(j.at_mail_prompt(|| panic!("viewer input")).is_err());
+        assert!(cli.sent().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn quiet_claude_requires_an_answer_and_a_complete_unambiguous_hint() {
+        use crate::cli::scripted::screen;
+        for case in [
+            "no answer",
+            "not a hint",
+            "partly dim",
+            "no cursor",
+            "wrong column",
+            "unfinished redraw",
+            "approval",
+            "auth",
+            "password",
+            "working",
+        ] {
+            let mut frame = follow_up();
+            match case {
+                "no answer" => {}
+                "not a hint" => frame.rows[2].iter_mut().for_each(|c| c.style.flags = 0),
+                "partly dim" => frame.rows[2][4].style.flags = 0,
+                "no cursor" => frame.cursor = None,
+                "wrong column" => frame.cursor = Some((4, 2)),
+                "unfinished redraw" => frame.rows.truncate(4),
+                "approval" => frame.rows[4] = screen("Enter to confirm").rows.remove(0),
+                "auth" => frame.rows[0] = screen("Approve in your browser").rows.remove(0),
+                "password" => frame.rows[0] = screen("Password:").rows.remove(0),
+                "working" => frame.rows[4] = screen("  esc to interrupt").rows.remove(0),
+                _ => unreachable!(),
+            }
+            let cli = quiet_claude(frame, case != "no answer");
+            assert!(
+                cli.journal
+                    .at_mail_prompt(|| panic!("woke during {case}"))
+                    .is_err()
+            );
+            assert!(cli.sent().is_empty(), "{case}");
+        }
     }
 
     #[test]
