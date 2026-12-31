@@ -94,6 +94,7 @@ Plain sentences do the same, such as “open inbox” or “check my to-dos dail
 Open **Teams** in the desktop sidebar or press **Alt+7**. Choose **New team**, describe who should lead and who should help, then choose **Review team**. You can also pick the sessions yourself. Check the names, computers, profiles and levels, then choose **Create team**. Saving the team opens its conversation. Nobody starts work until you ask.
 
 - **In the room**, ask a question or give the team work. Press **Enter** to send or **Shift+Enter** to add a line. The lead gets your message and recent exchanges from this team. The lead can bring in teammates and reply here. Send your next message in the same room, even after the last request ends.
+- **Sent** means Togle saved your message. **Working** means the lead confirmed it. If the lead can’t start automatically or hasn’t picked it up after a minute, choose **Open** beside the message to check the session. Your message stays in the room. You don’t need to send it again.
 - **Open lead** takes you to the lead's original session. The lead can assign work from your request there. Teammates see what the lead sends them. The team page can show which roles are working on a private request. It keeps the original conversation and the private reply out of room history.
 - **Status** in the message box shows what is waiting or running. **Stop** ends further delegation for one request. If several are open, choose which one to stop or type **Stop all**. Commands already running can finish.
 
@@ -106,6 +107,8 @@ Start Claude Code and Codex from Togle. Give one a task such as “Ask the revie
 In **Sessions**, right-click a session or press **Shift+F10** and choose **Agent messages** to see the sender, computer and receipt. Supported Codex and Claude Code sessions use a private signal to check for work automatically. Togle sends no keystrokes and adds no request in your name. The agent reads the message through its own mailbox tool.
 
 You can start with an empty terminal or **Continue** an existing conversation. Leaving an ordinary agent idle keeps it running. A session you explicitly stop stays stopped. Use **Pause automatic pickup** in **Agent messages** to keep the session open while holding automatic turns. Choose **Resume automatic pickup** when ready. Automatic turns use the selected profile’s allowance.
+
+If you started a Codex terminal outside Togle, close that terminal before choosing **Continue** in Togle. Automatic pickup works when Togle can verify the original interactive conversation, project and profile and the installed Codex supports it. Editor conversations, forks and imported history don’t gain that access from discovery.
 
 Typing in the terminal, an approval, a sign-in prompt or a running turn takes priority. A separate draft in Togle stays untouched. Automatic command approval (YOLO) also blocks an automatic turn. If the session has message tools but no supported wake signal, it can read the mailbox on its next turn. You can check the status in **Agent messages**.
 

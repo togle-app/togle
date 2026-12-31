@@ -257,6 +257,78 @@ fn message_box_sends_once_without_a_goal_and_never_resends_on_refresh() {
 }
 
 #[test]
+fn show_one_reason_for_an_unread_post_without_resubmitting_it() {
+    let mut data = setup();
+    let lead = &data.candidates[0];
+    let mut post = Goal {
+        id: "one".into(),
+        team: "Release".into(),
+        revision: 1,
+        text: "What are you up to now?".into(),
+        channel: Channel::Room,
+        sent_at: Some(1),
+        stage: Stage::Pending,
+        activity: vec![],
+        summary: None,
+    };
+    let mut info = RoomInfo::default();
+    let note = |post: &Goal, lead: &Candidate, info: &RoomInfo| {
+        delivery_note(post, Some(lead), info, "Release")
+    };
+    assert!(note(&post, lead, &info).is_none());
+    info.attention.push(post.id.clone());
+    for stage in [Stage::Pending, Stage::Signalled, Stage::Offered] {
+        post.stage = stage;
+        assert!(matches!(
+            note(&post, lead, &info),
+            Some(DeliveryNote::CheckLead("Still waiting for the lead"))
+        ));
+    }
+    for stage in [Stage::Confirmed, Stage::Cancelled, Stage::Finished] {
+        post.stage = stage;
+        assert!(note(&post, lead, &info).is_none());
+    }
+    post.stage = Stage::Pending;
+    info.waiting.push((post.id.clone(), post.team.clone()));
+    assert!(matches!(
+        note(&post, lead, &info),
+        Some(DeliveryNote::Queued(_))
+    ));
+
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    data.candidates[0].attached = false;
+    data.goals.push(post);
+    let mut page = TeamRooms::default();
+    page.refreshed(&data, false, false);
+    for width in [900., 320.] {
+        let size = vec2(width, 510.);
+        frame(&ctx, &mut page, &data, size, vec![], false);
+        let (action, nodes) = frame(&ctx, &mut page, &data, size, vec![], false);
+        assert!(action.is_none());
+        let open = nodes.iter().find(|n| n.label() == Some("Open")).unwrap();
+        let r = open.bounds().unwrap();
+        assert!(r.x0 >= 0. && r.x1 <= width as f64 && r.y1 <= 510.);
+        let pos = egui::pos2((r.x0 + r.x1) as f32 / 2., (r.y0 + r.y1) as f32 / 2.);
+        let mut got = None;
+        for pressed in [true, false] {
+            let click = Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let events = vec![Event::PointerMoved(pos), click];
+            if let Some(action) = frame(&ctx, &mut page, &data, size, events, false).0 {
+                assert!(got.is_none());
+                got = Some(action);
+            }
+        }
+        assert!(matches!(got, Some(RoomAction::OpenLead(1))));
+    }
+}
+
+#[test]
 fn actions_fit_compact_windows_and_five_member_teams() {
     for (w, h) in [
         (1120., 720.),

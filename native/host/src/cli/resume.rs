@@ -638,6 +638,33 @@ impl ResumeRecord {
         Ok(file)
     }
 
+    /// Continue can open more conversations than an unattended turn may wake.
+    /// Recheck a discovered terminal's original root at launch and on every
+    /// probe. Discovery alone also accepts editor sessions and changed folders.
+    #[cfg(feature = "geni-api")]
+    pub(super) fn codex_pickup_file(&self) -> Result<PathBuf> {
+        ensure!(
+            self.binding.provider == Provider::Codex
+                && !self.account
+                && self.original_header.is_none(),
+            "Not an ordinary Codex terminal"
+        );
+        let file = self.file()?;
+        if self.found {
+            let relative = self.rollout.as_deref().context("Missing Codex session")?;
+            let path = within(self.binding.home(), relative)?;
+            let meta = read_rollout_meta(&path)?;
+            check_rollout_meta(&meta, &self.thread, &self.folder, CodexRoot::Cli)?;
+            ensure!(
+                meta["originator"] == "codex-tui"
+                    && meta["parent_thread_id"].is_null()
+                    && meta["attached_to_thread_id"].is_null(),
+                "Not the original interactive Codex terminal"
+            );
+        }
+        Ok(file)
+    }
+
     pub(super) fn verify(&self, session: &togle_session::Session) -> Result<()> {
         self.check(session)?;
         if self.found {

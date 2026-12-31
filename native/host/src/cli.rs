@@ -1585,11 +1585,7 @@ impl Ready {
                 && args[1] == "resume"
                 && record.session.imported.is_none()
                 && !record.session.account_agent
-                && record.session.background_job.is_none()
-                && record
-                    .resume
-                    .as_ref()
-                    .is_some_and(|r| !r.found && !r.account && r.original_header.is_none());
+                && record.session.background_job.is_none();
             #[cfg(not(feature = "geni-api"))]
             let attached = false;
             #[cfg(feature = "geni-api")]
@@ -1597,7 +1593,8 @@ impl Ready {
             #[cfg(feature = "geni-api")]
             if remote
                 && let Some(saved) = &record.resume
-                && let Ok(file) = saved.file()
+                && args[2] == saved.thread
+                && let Ok(file) = saved.codex_pickup_file()
                 && let Ok(server) = crate::codex::mail::Pickup::launch(
                     &program,
                     &account.home,

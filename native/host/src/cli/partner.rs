@@ -312,7 +312,7 @@ impl Journal {
             .poll(move || {
                 if let Some(saved) = saved {
                     saved.verify(&session)?;
-                    let file = saved.file()?;
+                    let file = saved.codex_pickup_file()?;
                     Ok(Some((saved.thread, file)))
                 } else {
                     let launch = launch.ok_or_else(|| anyhow::anyhow!("No fresh launch"))?;

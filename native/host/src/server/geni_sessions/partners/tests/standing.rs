@@ -365,6 +365,50 @@ fn status_and_stop_do_not_wait_for_the_lead_or_target_a_later_message() -> Resul
 }
 
 #[test]
+fn a_pending_room_post_can_need_attention_before_any_wake() -> Result<()> {
+    rehearse(
+        "server::geni_sessions::partners::tests::standing::a_pending_room_post_can_need_attention_before_any_wake",
+        |root| {
+            crate::cli::tools::offer(root, Path::new("togle-partner-test"))?;
+            let mut d = Desk::new(root)?;
+            let (lead, worker) = (agent(&mut d), agent(&mut d));
+            let host = &mut d.host;
+            host.save_local_team(roster("crew", &[(lead, 0), (worker, 1)]), true)?;
+            host.leading
+                .partners
+                .book
+                .start_goal(togle_session::teams::Goal {
+                    sent_at: Some(now_millis() - 60_000),
+                    channel: Channel::Room,
+                    id: "first".into(),
+                    revision: 1,
+                    team: "crew".into(),
+                    text: "Any updates?".into(),
+                    stage: Stage::Pending,
+                    summary: None,
+                    activity: vec![],
+                })?;
+            host.room_message("crew".into(), 1, "later".into(), "Check again".into())?;
+            let attention = |host: &mut Host| -> Result<Vec<String>> {
+                let Response::TeamRooms { info, .. } = host.team_rooms(Some("crew"), None, None)?
+                else {
+                    bail!("Missing room")
+                };
+                Ok(info.attention)
+            };
+            assert_eq!(attention(host)?, ["first"]);
+            assert_eq!(host.offer_goals(lead)?[0].context.goal, "first");
+            assert_eq!(attention(host)?, ["first"]);
+            host.goal_status(lead, "first".into(), false, true)?;
+            assert!(attention(host)?.is_empty());
+            assert_eq!(host.offer_goals(lead)?[0].context.goal, "later");
+            fs::write(root.join("completed"), b"")?;
+            Ok(())
+        },
+    )
+}
+
+#[test]
 fn team_posts_keep_order_recover_and_isolate_history() -> Result<()> {
     rehearse(
         "server::geni_sessions::partners::tests::standing::team_posts_keep_order_recover_and_isolate_history",

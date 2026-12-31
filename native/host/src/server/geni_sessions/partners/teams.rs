@@ -65,9 +65,15 @@ impl Host {
                     preceding = Some(other.name.as_str());
                 }
             }
+            let now = now_millis();
             for g in &setup.goals {
-                if matches!(g.stage, Stage::Offered | Stage::Signalled)
-                    && book.reminders_spent(&format!("t:{}", g.id))
+                // A missing signal can leave a post pending forever. A quiet
+                // reminder is neither a receipt nor a reason to resend the post.
+                if matches!(g.stage, Stage::Pending | Stage::Offered | Stage::Signalled)
+                    && g.sent_at.map_or_else(
+                        || book.reminders_spent(&format!("t:{}", g.id)),
+                        |at| now.saturating_sub(at) >= 60_000,
+                    )
                 {
                     info.attention.push(g.id.clone());
                 }

@@ -692,11 +692,12 @@ impl TeamRooms {
             }
             for g in messages.iter().rev() {
                 let who = if g.channel==Channel::Notice {"Togle"} else if g.revision == team.revision {name} else {"Previous team"};
-                let mark=(g.channel!=Channel::Notice && g.revision==team.revision).then(||lead.map(|c|c.provider)).flatten();
-                let queued=self.info.waiting.iter().find(|(id,_)|*id==g.id).map(|(_,other)| if *other==team.name {"Next".into()}else{format!("Next after #{other}")});
-                let state=if self.info.attention.contains(&g.id) {Some("No receipt · Open the lead to check".into())} else {queued};
-                let change = ui.push_id(&g.id,|ui| exchange(ui,g,who,mark,state.as_deref(), busy,&mut self.confirm_stop)).inner;
-                if let Some(change) = change {result = Some(RoomAction::Change(change));}
+                let current = lead.filter(|_| g.channel != Channel::Notice && g.revision == team.revision);
+                let state = delivery_note(g, current, &self.info, &team.name);
+                let action = ui.push_id(&g.id, |ui| {
+                    exchange(ui, g, who, current, state, busy, &mut self.confirm_stop)
+                }).inner;
+                if action.is_some() { result = action; }
             }
             ui.add_space(8.);
         });
@@ -835,15 +836,55 @@ fn stop_control(
     None
 }
 
+enum DeliveryNote {
+    Queued(String),
+    CheckLead(&'static str),
+}
+
+fn delivery_note(
+    g: &Goal,
+    lead: Option<&Candidate>,
+    info: &RoomInfo,
+    team: &str,
+) -> Option<DeliveryNote> {
+    if !matches!(g.stage, Stage::Pending | Stage::Signalled | Stage::Offered) {
+        return None;
+    }
+    if let Some((_, other)) = info.waiting.iter().find(|(id, _)| *id == g.id) {
+        return Some(DeliveryNote::Queued(if other == team {
+            "Next".into()
+        } else {
+            format!("Next after #{other}")
+        }));
+    }
+    let c = lead?;
+    let reason = if !c.running {
+        "Session closed"
+    } else if !c.enabled {
+        "Automatic pickup paused"
+    } else if c.tools && !c.attached {
+        "Can’t start automatically"
+    } else if info.attention.contains(&g.id) {
+        if c.tools {
+            "Still waiting for the lead"
+        } else {
+            "Messaging hasn’t connected"
+        }
+    } else {
+        return None;
+    };
+    Some(DeliveryNote::CheckLead(reason))
+}
+
 fn exchange(
     ui: &mut Ui,
     g: &Goal,
     lead: &str,
-    provider: Option<togle_session::Provider>,
-    note: Option<&str>,
+    candidate: Option<&Candidate>,
+    note: Option<DeliveryNote>,
     busy: bool,
     confirm: &mut Option<String>,
-) -> Option<Request> {
+) -> Option<RoomAction> {
     let p = palette(ui.visuals());
     let mut action = None;
     ui.add_space(8.);
@@ -864,20 +905,22 @@ fn exchange(
     });
     ui.add_space(9.);
     ui.horizontal_wrapped(|ui| {
-        if let Some(provider) = provider {
-            let icon = crate::ui::AgentMark::from(provider);
+        if let Some(c) = candidate {
+            let icon = crate::ui::AgentMark::from(c.provider);
             let (rect, _) = ui.allocate_exact_size(vec2(19., 19.), egui::Sense::hover());
             icon.paint(ui, rect, icon.color(&p));
         }
         ui.add(Label::new(RichText::new(lead).size(13.5).strong().color(p.ink)).truncate());
-        let status = note.unwrap_or(match g.stage {
-            Stage::Pending => "Not read yet",
-            Stage::Signalled => "Not read yet",
-            Stage::Offered => "Awaiting receipt",
-            Stage::Confirmed => "Working",
-            Stage::Finished => "",
-            Stage::Cancelled => "Stopped",
-        });
+        let status = match &note {
+            Some(DeliveryNote::Queued(text)) => text.as_str(),
+            Some(DeliveryNote::CheckLead(reason)) => reason,
+            None => match g.stage {
+                Stage::Pending | Stage::Signalled | Stage::Offered => "Sent",
+                Stage::Confirmed => "Working",
+                Stage::Finished => "",
+                Stage::Cancelled => "Stopped",
+            },
+        };
         if !status.is_empty() {
             ui.label(
                 RichText::new(status)
@@ -889,14 +932,25 @@ fn exchange(
                     .small(),
             );
         }
-        if g.stage.open() {
-            action = stop_control(
+        if matches!(note, Some(DeliveryNote::CheckLead(_)))
+            && let Some(c) = candidate
+            && ui
+                .link("Open")
+                .on_hover_text(format!("Open {lead}"))
+                .clicked()
+        {
+            action = Some(RoomAction::OpenLead(c.session));
+        }
+        if g.stage.open()
+            && let Some(stop) = stop_control(
                 ui,
                 &g.id,
                 busy,
                 matches!(g.stage, Stage::Pending | Stage::Signalled),
                 confirm,
-            );
+            )
+        {
+            action = Some(RoomAction::Change(stop));
         }
     });
     if let Some(answer) = &g.summary {

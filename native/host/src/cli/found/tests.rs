@@ -200,6 +200,55 @@ fn codex_lists_what_a_person_started_and_skips_its_helpers() {
     assert!(found[0].continues && found[0].created > 0);
 }
 
+#[cfg(feature = "geni-api")]
+#[test]
+fn continued_codex_terminal_can_wake_only_for_its_original_user_thread() -> Result<()> {
+    let home = Home::new();
+    let (folder, _) = home.account(Provider::Codex);
+    let path = folder
+        .join("sessions/2026/12/20")
+        .join(format!("rollout-2026-12-20T10-00-00-{ONE}.jsonl"));
+    let head = json!({"type":"session_meta","payload":{
+        "id":ONE,"session_id":ONE,"source":"cli","originator":"codex-tui",
+        "cli_version":"0.179.0","thread_source":"user","cwd":home.project,
+        "timestamp":"2026-12-20T10:00:00Z"
+    }});
+    let ask = json!({"type":"event_msg","payload":{"type":"user_message","message":"Review"}});
+    write(&path, &[head.clone(), ask]);
+    let record = home.look()[0].source(&home.root)?;
+    assert!(record.found);
+    assert_eq!(record.codex_pickup_file()?, path);
+
+    // A saved path is insufficient if its contents have changed since Continue.
+    for (field, value) in [
+        ("source", "vscode"),
+        ("originator", "codex_exec"),
+        ("id", TWO),
+        ("session_id", TWO),
+        ("thread_source", "subagent"),
+        ("parent_thread_id", TWO),
+        ("attached_to_thread_id", TWO),
+        ("forked_from_id", TWO),
+        ("cwd", folder.to_str().unwrap()),
+    ] {
+        let mut changed = head.clone();
+        changed["payload"][field] = value.into();
+        write(&path, &[changed]);
+        assert!(record.file().is_ok());
+        assert!(record.codex_pickup_file().is_err(), "{field}");
+    }
+    write(&path, &[head]);
+    let mut restricted = record.clone();
+    restricted.account = true;
+    assert!(restricted.codex_pickup_file().is_err());
+    restricted.account = false;
+    restricted.original_header = Some("import".into());
+    assert!(restricted.codex_pickup_file().is_err());
+    fs::remove_file(&path)?;
+    assert!(record.codex_pickup_file().is_err());
+    Ok(())
+}
+
 #[test]
 fn external_readonly_fork_is_distinct_from_its_managed_parent_and_helpers() -> Result<()> {
     let home = Home::new();
