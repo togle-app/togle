@@ -908,7 +908,7 @@ fn exchange(
         if let Some(c) = candidate {
             let icon = crate::ui::AgentMark::from(c.provider);
             let (rect, _) = ui.allocate_exact_size(vec2(19., 19.), egui::Sense::hover());
-            icon.paint(ui, rect, icon.color(&p));
+            icon.paint(ui, rect, icon.color(p));
         }
         ui.add(Label::new(RichText::new(lead).size(13.5).strong().color(p.ink)).truncate());
         let status = match &note {

@@ -95,16 +95,18 @@ impl Host {
         before: Option<&str>,
     ) -> Result<Setup> {
         let groups = self.groups.read()?.clone();
-        let mut setup = Setup::default();
-        setup.teams = self
-            .leading
-            .partners
-            .book
-            .teams()?
-            .iter()
-            .filter(|t| member.is_none_or(|s| t.member(s).is_some()))
-            .cloned()
-            .collect();
+        let mut setup = Setup {
+            teams: self
+                .leading
+                .partners
+                .book
+                .teams()?
+                .iter()
+                .filter(|t| member.is_none_or(|s| t.member(s).is_some()))
+                .cloned()
+                .collect(),
+            ..Default::default()
+        };
         let current = match selected {
             Some(id) => setup.teams.iter().find(|t| t.id == id),
             None => setup.teams.first(),

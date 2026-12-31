@@ -124,6 +124,53 @@ fn only_thread(loaded: &Value, bound: Option<&str>) -> Result<String> {
     Ok(id.to_owned())
 }
 
+// Codex retains completed helpers in the private server's loaded list.
+// They are never destinations. Require an independently verified root
+// before accepting any additional IDs, regardless of their order.
+fn pickup_thread(
+    loaded: &Value,
+    bound: Option<&str>,
+    saved: Option<&str>,
+    mut read: impl FnMut(&str) -> Result<Value>,
+) -> Result<String> {
+    let ids = loaded["data"].as_array().context("Missing active thread")?;
+    if ids.len() < 2 {
+        return only_thread(loaded, bound);
+    }
+    let root = saved.context("No verified conversation for the helpers")?;
+    ensure!(
+        super::valid_thread_id(root)
+            && bound.is_none_or(|known| known == root)
+            && loaded["nextCursor"].is_null()
+            && ids.iter().any(|id| id == root),
+        "The original conversation is not available"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    for item in ids {
+        let id = item.as_str().context("Missing thread ID")?;
+        ensure!(
+            super::valid_thread_id(id) && seen.insert(id),
+            "Unexpected loaded conversation"
+        );
+        if id == root {
+            continue;
+        }
+        let row = read(id)?;
+        ensure!(
+            row["id"] == id
+                && row["sessionId"] == root
+                && row["threadSource"] == "subagent"
+                && row["parentThreadId"] == root
+                && row["source"]["subAgent"]["thread_spawn"]["parent_thread_id"] == root
+                && row["attachedToThreadId"].is_null()
+                && row["forkedFromId"].is_null()
+                && row["status"]["type"] == "idle",
+            "Expected a finished helper of the original conversation"
+        );
+    }
+    Ok(root.to_owned())
+}
+
 // Before Codex saves its first turn there is no rollout to open. Only the
 // single new root from this private launch is eligible. No profile search.
 fn fresh_root(row: &Value, id: &str, started: u64) -> bool {
@@ -250,8 +297,23 @@ impl Pickup {
                     let saved = verify()?;
                     let (mut wire, identity) = open(&server, &home)?;
                     ensure!(identity == account, "Codex sign-in changed");
-                    let loaded = call(&mut wire, 3, "thread/loaded/list", json!({"limit":2}))?;
-                    let thread = only_thread(&loaded, bound.as_deref())?;
+                    let loaded = call(&mut wire, 3, "thread/loaded/list", json!({"limit":100}))?;
+                    let mut next_id = 5;
+                    let thread = pickup_thread(
+                        &loaded,
+                        bound.as_deref(),
+                        saved.as_ref().map(|(id, _)| id.as_str()),
+                        |id| {
+                            next_id += 1;
+                            let mut answer = call(
+                                &mut wire,
+                                next_id,
+                                "thread/read",
+                                json!({"threadId":id,"includeTurns":false}),
+                            )?;
+                            Ok(answer["thread"].take())
+                        },
+                    )?;
                     let read = call(
                         &mut wire,
                         4,
@@ -261,6 +323,11 @@ impl Pickup {
                     let row = &read["thread"];
                     ensure!(
                         row["id"] == thread
+                            && row["sessionId"] == thread
+                            && row["parentThreadId"].is_null()
+                            && row["attachedToThreadId"].is_null()
+                            && row["forkedFromId"].is_null()
+                            && (row["threadSource"].is_null() || row["threadSource"] == "user")
                             && row["status"]["type"] == "idle"
                             && path(&row["cwd"])? == folder,
                         "The original thread is not idle"
@@ -333,6 +400,62 @@ impl Ready {
             });
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pickup_targets_only_the_verified_root_after_five_helpers() {
+    let root = "01a2998d-f4e2-7190-b4eb-3c8bcc7ae293";
+    let helpers: Vec<_> = (4..9)
+        .map(|n| format!("01a2998d-f4e2-7190-b4eb-3c8bcc7ae29{n}"))
+        .collect();
+    let helper = |id: &str| {
+        json!({
+            "id":id, "sessionId":root, "threadSource":"subagent", "parentThreadId":root,
+            "source":{"subAgent":{"thread_spawn":{"parent_thread_id":root}}},
+            "status":{"type":"idle"}
+        })
+    };
+    let mut list = helpers.clone();
+    list.insert(2, root.to_owned());
+    let loaded = json!({"data":list});
+    for bound in [None, Some(root)] {
+        let mut reads = Vec::new();
+        let target = pickup_thread(&loaded, bound, Some(root), |id| {
+            reads.push(id.to_owned());
+            Ok(helper(id))
+        });
+        assert_eq!(target.unwrap(), root);
+        assert_eq!(reads, helpers);
+    }
+    for (bound, saved) in [(Some(root), None), (Some(helpers[0].as_str()), Some(root))] {
+        assert!(pickup_thread(&loaded, bound, saved, |_| unreachable!()).is_err());
+    }
+    for bad in [
+        json!({"data":helpers}),
+        json!({"data":[root,root]}),
+        json!({"data":list, "nextCursor":"more"}),
+    ] {
+        assert!(pickup_thread(&bad, Some(root), Some(root), |id| Ok(helper(id))).is_err());
+    }
+    for key in [
+        "id",
+        "sessionId",
+        "source",
+        "threadSource",
+        "parentThreadId",
+        "attachedToThreadId",
+        "forkedFromId",
+        "status",
+    ] {
+        let result = pickup_thread(&loaded, Some(root), Some(root), |id| {
+            let mut row = helper(id);
+            row[key] = json!("changed");
+            Ok(row)
+        });
+        assert!(result.is_err(), "{key}");
+    }
+    assert!(pickup_thread(&loaded, Some(root), Some(root), |_| bail!("gone")).is_err());
 }
 
 #[cfg(test)]
