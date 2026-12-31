@@ -1,6 +1,9 @@
-//! One local sheet. Editing and suggesting are private until Save. Starting a
-//! goal is a separate action with a stable retry ID.
+//! The editor keeps the roster and the goal local until a person chooses a save or start action.
+mod actions;
+#[cfg(test)]
+mod checks;
 use super::{Panel, Press, Request};
+use actions::Saving;
 use egui::{Context, Id, Ui};
 use togle_session::teams::{Candidate, Member, Mode, Setup, Stage, Team};
 
@@ -8,10 +11,13 @@ use togle_session::teams::{Candidate, Member, Mode, Setup, Stage, Team};
 pub(super) struct Editor {
     team: Team,
     brief: String,
+    suggested_from: Option<String>,
     goal: String,
     operation: String,
     unresolved: Vec<String>,
-    saving: Option<Team>,
+    saving: Option<Saving>,
+    reviewing: bool,
+    notice: Option<String>,
 }
 
 fn unique(kind: &str) -> String {
@@ -116,9 +122,15 @@ fn suggest(brief: &str, choices: &[Candidate]) -> (Vec<Member>, Vec<String>) {
             " reviews" => ("Reviewer", 0),
             " implements" => ("Application", 1),
             " handles" if clause.contains("backend") => ("Backend", 1),
+            _ if clause.to_lowercase().contains("rendering")
+                || clause.to_lowercase().contains("performance") =>
+            {
+                ("Performance", 1)
+            }
             _ => ("Contributor", 1),
         };
         let part = Member {
+            address: choice.address.clone(),
             prompt: clause.to_owned(),
             ..member(choice.session, role, level, clause)
         };
@@ -206,6 +218,7 @@ fn edit_member(ui: &mut Ui, m: &mut Member) {
 impl Editor {
     fn load(&mut self, team: Team) {
         *self = Self {
+            reviewing: team.revision > 0,
             team,
             operation: unique("goal"),
             ..Self::default()
@@ -225,26 +238,39 @@ impl Editor {
         })
     }
     fn plan(&mut self, choices: &[Candidate]) {
-        let (members, issues) = suggest(&self.brief, choices);
-        if !members.is_empty() {
-            self.team.members = members
-        }
-        self.unresolved = issues;
-        if let Some(goal) = self
-            .brief
-            .trim()
-            .split('.')
-            .next()
-            .and_then(|s| s.strip_prefix("Create a team to "))
-            .filter(|g| !g.is_empty())
-        {
-            if self.goal.is_empty() {
-                self.goal = format!("{goal}.")
+        let brief = self.brief.trim();
+        let same_request = self.suggested_from.as_deref() == Some(brief);
+        let defaults = |s: &str| {
+            let prefix = "Create a team to ";
+            let request = s.split('.').next().unwrap_or_default();
+            if request
+                .get(..prefix.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+                && let Some(g) = request
+                    .get(prefix.len()..)
+                    .map(str::trim)
+                    .filter(|g| !g.is_empty())
+            {
+                (g.chars().take(100).collect::<String>(), format!("{g}."))
+            } else {
+                ("New team".to_owned(), s.to_owned())
             }
-            if self.team.name == "New team" {
-                self.team.name = goal.into();
-            }
+        };
+        let (old_name, old_goal) = defaults(self.suggested_from.as_deref().unwrap_or(""));
+        let (name, goal) = defaults(brief);
+        if self.team.name == old_name {
+            self.team.name = name;
         }
+        if self.goal == old_goal {
+            self.goal = goal;
+        }
+        // Editing a request must never silently keep a prior set of recipients.
+        let (members, issues) = suggest(brief, choices);
+        if !same_request || !issues.is_empty() || !self.unresolved.is_empty() {
+            self.team.members = members;
+            self.unresolved = issues;
+        }
+        self.suggested_from = Some(brief.to_owned());
     }
 
     fn resolve(&mut self, choice: &Candidate, issue: usize) {
@@ -262,123 +288,159 @@ impl Editor {
         }
     }
 
-    fn sheet(&mut self, ui: &mut Ui, session: u64, setup: &Setup) -> Option<Request> {
-        if self.team.id.is_empty() {
-            self.new_team(session)
+    fn choose_team(&mut self, ui: &mut Ui, session: u64, setup: &Setup) {
+        if setup.teams.is_empty() {
+            return;
         }
-        if let Some(ref proposal) = self.saving
-            && let Some(t) = setup.teams.iter().find(|t| {
-                t.id == proposal.id
-                    && t.revision == proposal.revision + 1
-                    && t.members == proposal.members
-                    && t.name == proposal.name
-            })
-        {
-            self.team = t.clone();
-            self.saving = None;
-        }
+        let mut pick = None;
         ui.horizontal_wrapped(|ui| {
-            if ui.button("New team").clicked() {
+            egui::ComboBox::from_id_salt("saved-teams")
+                .selected_text(if self.team.revision == 0 {
+                    "Saved teams"
+                } else {
+                    &self.team.name
+                })
+                .width((ui.available_width() - 108.).clamp(90., 360.))
+                .show_ui(ui, |ui| {
+                    for t in &setup.teams {
+                        ui.push_id(&t.id, |ui| {
+                            if ui.selectable_label(t.id == self.team.id, &t.name).clicked() {
+                                pick = Some(t.clone())
+                            }
+                        });
+                    }
+                });
+            if self.team.revision > 0 && ui.button("New team").clicked() {
                 self.new_team(session)
             }
-            for t in &setup.teams {
-                if ui.selectable_label(t.id == self.team.id, &t.name).clicked() {
-                    self.load(t.clone())
+        });
+        if let Some(t) = pick {
+            self.load(t)
+        }
+        ui.add_space(5.);
+    }
+
+    fn description(&mut self, ui: &mut Ui) {
+        let question = ui.strong("What should this team do?");
+        ui.add_space(3.);
+        ui.add(
+            egui::TextEdit::multiline(&mut self.brief)
+                .id_salt("team-brief")
+                .desired_rows(4)
+                .desired_width(f32::INFINITY)
+                .hint_text("Describe the goal and who should lead, review or build it."),
+        )
+        .labelled_by(question.id);
+        ui.add_space(5.);
+        ui.label("Use session names. You can change every suggestion before starting.");
+        if self.suggested_from.is_some() {
+            ui.weak("Changing the request replaces the suggested members and roles.");
+        } else {
+            ui.weak("Example · Create a team to fix checkout. Alex leads. Sam reviews. Jo implements the fix.");
+        }
+    }
+
+    fn issues(&mut self, ui: &mut Ui, setup: &Setup) {
+        if self.unresolved.is_empty() {
+            return;
+        }
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "Check these names or edit your request. {}",
+                self.unresolved.join(", ")
+            ),
+        );
+        let mut selected = None;
+        for (i, issue) in self.unresolved.iter().enumerate() {
+            if let Some(alias) = issue.strip_suffix(" (ambiguous)") {
+                for c in &setup.candidates {
+                    if self.team.member(c.session).is_none()
+                        && format!(" {} ", words(&c.title)).contains(&format!(" {} ", words(alias)))
+                        && ui
+                            .button(format!(
+                                "Use {} · {} · #{}",
+                                c.title,
+                                c.account.as_deref().unwrap_or("Account unavailable"),
+                                c.session
+                            ))
+                            .clicked()
+                    {
+                        selected = Some((i, c))
+                    }
                 }
             }
-        });
-        ui.separator();
-        if self.team.revision == 0 {
-            ui.label("Describe the team");
-            ui.add(
-                egui::TextEdit::multiline(&mut self.brief)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("Who leads, reviews and implements?"),
-            );
-            if ui.button("Suggest members").clicked() {
-                self.plan(&setup.candidates);
-            }
-            if !self.unresolved.is_empty() {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!(
-                        "Choose manually or revise the brief. {}",
-                        self.unresolved.join(", ")
-                    ),
-                );
-                let mut selected = None;
-                for (i, issue) in self.unresolved.iter().enumerate() {
-                    if let Some(alias) = issue.strip_suffix(" (ambiguous)") {
+        }
+        if let Some((i, c)) = selected {
+            self.resolve(c, i)
+        }
+        if ui.button("Continue with selected members only").clicked() {
+            self.unresolved.clear()
+        }
+    }
+
+    fn roster(&mut self, ui: &mut Ui, setup: &Setup) {
+        let mut first = None;
+        let mut remove = None;
+        let lead = self.team.leader().map(|m| m.session);
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Agents · {}", self.team.members.len()));
+            if self.team.members.len() < 6 {
+                egui::ComboBox::from_id_salt("add")
+                    .selected_text("Add a session")
+                    .show_ui(ui, |ui| {
                         for c in &setup.candidates {
                             if self.team.member(c.session).is_none()
-                                && format!(" {} ", words(&c.title))
-                                    .contains(&format!(" {} ", words(alias)))
                                 && ui
                                     .button(format!(
-                                        "Use {}  /  {}  /  #{}",
+                                        "{} · {} · {}  #{}",
                                         c.title,
+                                        c.provider.label(),
                                         c.account.as_deref().unwrap_or("Account unavailable"),
                                         c.session
                                     ))
                                     .clicked()
                             {
-                                selected = Some((i, c));
+                                let mut part = member(
+                                    c.session,
+                                    "Contributor",
+                                    1,
+                                    "Complete your assigned part",
+                                );
+                                part.address = c.address.clone();
+                                self.team.members.push(part);
                             }
                         }
-                    }
-                }
-                if let Some((i, c)) = selected {
-                    self.resolve(c, i)
-                }
-                if ui.button("Continue with selected members only").clicked() {
-                    self.unresolved.clear()
-                }
+                    });
             }
-        }
-        ui.label("Team name");
-        ui.text_edit_singleline(&mut self.team.name);
-        ui.small("Level 0 is highest. Assign work to larger numbers only. Peers can discuss. The first member at the highest rank answers.");
-        let mut first = None;
-        let mut remove = None;
-        let lead = self.team.leader().map(|m| m.session);
+        });
+        ui.small("Level 0 is highest. Agents can assign to higher numbers. Peers can discuss.");
         for (i, m) in self.team.members.iter_mut().enumerate() {
             let c = setup.candidates.iter().find(|c| c.session == m.session);
-            ui.push_id(m.session, |ui| {
+            ui.push_id(m.session,|ui|{
                 ui.separator();
-                if let Some(c) = c {
-                    ui.strong(format!(
-                        "{}  #{}  /  {}  /  {}",
-                        c.title,
-                        c.session,
-                        c.provider.label(),
-                        c.account.as_deref().unwrap_or("Account unavailable")
-                    ));
-                    ui.small(state(c));
-                } else {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("Session #{} unavailable", m.session),
-                    );
+                let who=c.map(|c|c.title.clone()).unwrap_or_else(||format!("Unavailable session #{}",m.session));
+                let label=if let Some(c)=c{
+                    let account=c.account.as_deref().unwrap_or("Account unavailable");
+                    format!("{}  ·  {}  ·  Level {}  ·  {}  ·  {}",who,m.role,m.level,c.provider.label(),account)
+                }else{who};
+                let expanded=egui::CollapsingHeader::new(label)
+                    .id_salt("role")
+                    .show(ui,|ui|{
+                        ui.horizontal_wrapped(|ui|{
+                            if Some(m.session)==lead {ui.strong("Lead");}
+                            else if ui.button("Make lead").clicked(){first=Some(i)}
+                            if ui.button("Remove").clicked(){remove=Some(i)}
+                            ui.small(format!("Session #{}",m.session));
+                        });
+                        edit_member(ui,m);
+                        ui.small("Model preferences apply to this role. A running session keeps its current settings.");
+                    });
+                if let Some(c)=c{
+                    if !c.running||!c.tools||!c.enabled{
+                        ui.colored_label(ui.visuals().warn_fg_color,state(c));
+                    }else if expanded.fully_open()||c.address.is_some(){ui.small(state(c));}
                 }
-                ui.horizontal_wrapped(|ui| {
-                    if Some(m.session) == lead {
-                        ui.strong("Default responder");
-                    } else if ui.button("Make lead").clicked() {
-                        first = Some(i)
-                    }
-                    if ui.button("Remove").clicked() {
-                        remove = Some(i)
-                    }
-                });
-                egui::CollapsingHeader::new(format!(
-                    "{}   /   Level {}   /   {}",
-                    m.role,
-                    m.level,
-                    mode_name(&m.mode)
-                ))
-                .id_salt("role")
-                .show(ui, |ui| edit_member(ui, m));
             });
         }
         if let Some(i) = remove {
@@ -389,93 +451,11 @@ impl Editor {
             m.level = 0;
             self.team.members.insert(0, m);
         }
-        if self.team.members.len() < 6 {
-            egui::ComboBox::from_id_salt("add")
-                .selected_text("Add a session")
-                .show_ui(ui, |ui| {
-                    for c in &setup.candidates {
-                        if self.team.member(c.session).is_none()
-                            && ui
-                                .button(format!(
-                                    "{}  #{}  /  {}",
-                                    c.title,
-                                    c.session,
-                                    c.account.as_deref().unwrap_or("Account unavailable")
-                                ))
-                                .clicked()
-                        {
-                            self.team.members.push(member(
-                                c.session,
-                                "Contributor",
-                                1,
-                                "Complete your assigned part",
-                            ));
-                        }
-                    }
-                });
-        }
-        ui.separator();
-        ui.small("Preferences travel with the role. Existing terminals keep their current model and effort.");
-        ui.small("Supported agents pick up messages when idle. Turns use account allowance. Pause a session in Agent messages.");
-        let saved = setup.teams.iter().find(|t| t.id == self.team.id);
-        let changed = saved != Some(&self.team);
-        let duplicate = setup
-            .teams
-            .iter()
-            .find(|t| t.id != self.team.id && self.team.same_roster(t));
-        if let Some(t) = duplicate {
-            if ui
-                .button(format!("Open existing team {}", t.name))
-                .clicked()
-            {
-                self.load(t.clone())
-            }
-            return None;
-        }
-        let ready = self.team.members.len() >= 2
-            && self.unresolved.is_empty()
-            && self.team.member(session).is_some();
-        if self.team.member(session).is_none() {
-            ui.label("Include the current session to manage this team here.");
-        }
-        if let Some(lead) = self
-            .team
-            .leader()
-            .and_then(|m| setup.candidates.iter().find(|c| c.session == m.session))
-        {
-            ui.label(format!("Send goal to {}  /  #{}", lead.title, lead.session));
-        }
-        if changed {
-            if self.team.revision != 0 {
-                ui.small("Changing roles, members or rank order cancels active work.");
-            }
-            if ui
-                .add_enabled(
-                    ready,
-                    egui::Button::new(if self.team.revision == 0 {
-                        "Create team"
-                    } else {
-                        "Save changes"
-                    }),
-                )
-                .clicked()
-            {
-                for m in &mut self.team.members {
-                    if let Some(c) = setup.candidates.iter().find(|c| c.session == m.session) {
-                        m.address = c.address.clone();
-                    }
-                }
-                self.saving = Some(self.team.clone());
-                return Some(Request::SaveTeam {
-                    team: self.team.clone(),
-                    // Session pauses survive roster edits. Older hosts used
-                    // this field to explicitly enable every team member.
-                    automatic: false,
-                });
-            }
-        }
-        ui.separator();
-        ui.strong("Goal");
+        ui.add_space(5.);
+        ui.small("Open an agent to edit its role, instructions, level, model and effort.");
+    }
+
+    fn history(&self, ui: &mut Ui, setup: &Setup) -> Option<Request> {
         for g in setup
             .goals
             .iter()
@@ -518,77 +498,251 @@ impl Editor {
                         }
                     });
             }
-            ui.small(format!("{status}  /  {}", g.id));
+            ui.small(status).on_hover_text(&g.id);
             if g.stage.open() && ui.button("Cancel goal").clicked() {
                 return Some(Request::CancelGoal { id: g.id.clone() });
             }
-            if g.id == self.operation {
-                self.operation = unique("goal");
-                self.goal.clear();
-            }
-        }
-        ui.add(
-            egui::TextEdit::multiline(&mut self.goal)
-                .desired_width(f32::INFINITY)
-                .desired_rows(3)
-                .hint_text("Creating a team sends no work. Write a goal for the lead."),
-        );
-        let active = setup
-            .goals
-            .iter()
-            .any(|g| g.team == self.team.id && g.stage.open());
-        if ui
-            .add_enabled(
-                !changed && !active && ready && !self.goal.trim().is_empty(),
-                egui::Button::new("Send goal"),
-            )
-            .clicked()
-        {
-            return Some(Request::StartGoal {
-                team: self.team.id.clone(),
-                revision: self.team.revision,
-                id: self.operation.clone(),
-                text: self.goal.clone(),
-            });
         }
         None
     }
+
+    fn body(&mut self, ui: &mut Ui, session: u64, setup: &Setup) -> Option<Request> {
+        self.choose_team(ui, session, setup);
+        if !self.reviewing {
+            self.description(ui);
+            return None;
+        }
+        let active = self.active(setup);
+        if active {
+            let request = self.history(ui, setup);
+            ui.separator();
+            ui.strong(&self.team.name);
+            ui.add_enabled_ui(false, |ui| self.roster(ui, setup));
+            return request;
+        }
+        if self.team.revision == 0 && !self.brief.trim().is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Review team");
+                if ui.button("Edit request").clicked() {
+                    self.reviewing = false;
+                    self.notice = None
+                }
+            });
+        }
+        self.issues(ui, setup);
+        ui.add_space(2.);
+        let name = ui.label("Team name");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.team.name)
+                .desired_width(f32::INFINITY)
+                .hint_text("Name this team"),
+        )
+        .labelled_by(name.id);
+        let goal = ui.label("Goal for the lead");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.goal)
+                .id_salt("team-goal")
+                .desired_width(f32::INFINITY)
+                .desired_rows(2)
+                .hint_text("What should the team accomplish?"),
+        )
+        .labelled_by(goal.id);
+        ui.add_space(5.);
+        self.roster(ui, setup);
+        if self.team.revision != 0 && setup.goals.iter().any(|g| g.team == self.team.id) {
+            ui.separator();
+            ui.strong("Recent goals");
+            return self.history(ui, setup);
+        }
+        None
+    }
+
+    fn footer(
+        &mut self,
+        ui: &mut Ui,
+        session: u64,
+        setup: &Setup,
+        problem: Option<&str>,
+    ) -> Option<Request> {
+        let mut result = None;
+        let current = setup.teams.iter().find(|t| t.id == self.team.id);
+        let changed = current != Some(&self.team);
+        let active = self.active(setup);
+        let duplicate = self.matching(setup);
+        let ready = self.roster_problem(session, setup);
+        let blocked = self.launch_problem(setup);
+        let info = if !self.reviewing {
+            "Review the agents before starting.".into()
+        } else if active {
+            "A goal is in progress.".into()
+        } else if let Some(t) = duplicate {
+            format!("These agents already work in {}.", t.name)
+        } else if let Some(issue) = &ready {
+            issue.clone()
+        } else if let Some(issue) = &blocked {
+            issue.clone()
+        } else if self.team.revision > 0 && changed {
+            "Save these changes before sending a goal.".into()
+        } else if let Some(lead) = self
+            .team
+            .leader()
+            .and_then(|m| setup.candidates.iter().find(|c| c.session == m.session))
+        {
+            format!("{} will lead. Work uses your agents’ accounts.", lead.title)
+        } else {
+            "Choose a lead.".into()
+        };
+        let message = problem.or(self.notice.as_deref()).unwrap_or(&info);
+        let color = if problem.is_some()
+            || self.reviewing
+                && !active
+                && (ready.is_some() || blocked.is_some() && !self.goal.is_empty())
+        {
+            ui.visuals().warn_fg_color
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        ui.add(egui::Label::new(egui::RichText::new(message).color(color)).truncate())
+            .on_hover_text(message);
+        ui.add_space(4.);
+        ui.horizontal_wrapped(|ui| {
+            let primary = |ui: &mut Ui, enabled: bool, label: &str| {
+                let b = egui::Button::new(
+                    egui::RichText::new(label)
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(egui::Color32::from_rgb(69, 80, 204))
+                .min_size(egui::vec2(100., 32.));
+                ui.add_enabled(enabled, b).clicked()
+            };
+            if !self.reviewing {
+                if primary(ui, !self.brief.trim().is_empty(), "Review team") {
+                    self.plan(&setup.candidates);
+                    self.reviewing = true;
+                }
+                if self.suggested_from.is_none() && ui.button("Choose manually").clicked() {
+                    self.reviewing = true;
+                    if self.goal.is_empty() {
+                        self.goal = self.brief.trim().to_string()
+                    }
+                }
+            } else if active {
+                ui.small("You can change the team after the goal ends.");
+            } else if let Some(t) = duplicate {
+                if primary(ui, true, "Open existing team") {
+                    let goal = std::mem::take(&mut self.goal);
+                    self.load(t.clone());
+                    self.goal = goal;
+                }
+            } else if self.team.revision == 0 {
+                if primary(ui, ready.is_none() && blocked.is_none(), "Start team") {
+                    result = self.save(setup, session, true)
+                }
+                if ui
+                    .add_enabled(ready.is_none(), egui::Button::new("Save without sending"))
+                    .clicked()
+                {
+                    result = self.save(setup, session, false)
+                }
+            } else if changed {
+                if primary(ui, ready.is_none(), "Save changes") {
+                    result = self.save(setup, session, false)
+                }
+                if let Some(t) = current
+                    && ui.button("Reload saved team").clicked()
+                {
+                    let goal = std::mem::take(&mut self.goal);
+                    self.load(t.clone());
+                    self.goal = goal;
+                }
+            } else if primary(ui, ready.is_none() && blocked.is_none(), "Send goal") {
+                result = self.send(setup, session)
+            }
+        });
+        result
+    }
 }
 
+// The host briefly clears the view while refreshing a write. Size the sheet
+// from the window on every frame, including a frame with only the spinner.
+// The main action never scrolls with the list of agents or the goal history.
 pub(super) fn show(ctx: &Context, session: u64, page: Panel<'_>) -> Vec<Press> {
     let mut actions = Vec::new();
     let size = ctx.content_rect().size();
+    let editor = &mut page.selection.editor;
+    if editor.team.id.is_empty() {
+        editor.new_team(session)
+    }
+    if page.problem.is_some()
+        && let Some(saving) = editor.saving.as_mut()
+    {
+        saving.start = None
+    }
+    let tail = if !page.busy {
+        page.view
+            .and_then(|view| editor.refreshed(&view.setup, session, page.problem.is_some()))
+    } else {
+        None
+    };
+    let busy = page.busy || tail.is_some();
+    if let Some(request) = tail {
+        actions.push(Press::Request(request))
+    }
     egui::Modal::new(Id::new(("teams", session))).show(ctx, |ui| {
-        ui.set_width((size.x - 56.0).clamp(180.0, 560.0));
+        let height = (size.y - 76.).clamp(182., if editor.reviewing { 644. } else { 340. });
+        let width = (size.x - 48.).clamp(190., 660.);
+        ui.set_width(width);
+        ui.set_height(height);
+        ui.spacing_mut().item_spacing = egui::vec2(8., 5.);
+        ui.spacing_mut().button_padding = egui::vec2(9., 5.);
         ui.horizontal(|ui| {
             ui.heading("Teams");
-            if ui.button("Back to messages").clicked() {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Back to messages"))
+                .clicked()
+            {
                 actions.push(Press::Back)
             }
-        });
-        if let Some(error) = page.problem {
-            ui.colored_label(ui.visuals().warn_fg_color, error);
-        }
-        if let Some(view) = page.view {
-            if view.setup.checking_paired {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Checking paired computers...");
-                });
+            if busy || page.view.is_none() {
+                ui.spinner();
             }
-            egui::ScrollArea::vertical()
-                .max_height((size.y - 148.0).max(120.0))
-                .show(ui, |ui| {
-                    ui.add_enabled_ui(!page.busy, |ui| {
-                        if let Some(request) = page.selection.editor.sheet(ui, session, &view.setup)
-                        {
-                            actions.push(Press::Request(request));
-                        }
-                    });
-                });
-        } else {
-            ui.spinner();
-        }
+        });
+        ui.separator();
+        let Some(view) = page.view else {
+            ui.weak(page.problem.unwrap_or("Loading your team…"));
+            return;
+        };
+        let setup = &view.setup;
+        let reserve = if width < 300. { 129. } else { 94. };
+        let body = (ui.available_height() - reserve).max(36.);
+        let area = egui::ScrollArea::vertical()
+            .id_salt((
+                "roster",
+                &editor.team.id,
+                editor.reviewing,
+                editor.active(setup),
+            ))
+            .min_scrolled_height(body)
+            .max_height(body)
+            .auto_shrink([false, false]);
+        ui.add_enabled_ui(!busy, |ui| {
+            area.show(ui, |ui| {
+                if setup.checking_paired {
+                    ui.small("Checking paired computers…");
+                }
+                if let Some(problem) = page.problem {
+                    ui.colored_label(ui.visuals().warn_fg_color, problem);
+                }
+                if let Some(request) = editor.body(ui, session, setup) {
+                    actions.push(Press::Request(request))
+                }
+            });
+            ui.separator();
+            if let Some(request) = editor.footer(ui, session, setup, page.problem) {
+                actions.push(Press::Request(request))
+            }
+        });
     });
     actions
 }
