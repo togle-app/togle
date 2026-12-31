@@ -207,8 +207,10 @@ fn primary_action_stays_visible_after_a_spinner_frame_and_long_roster() {
         let (editor, setup) = example();
         let ctx = Context::default();
         ctx.enable_accesskit();
-        let mut selection = Selection::default();
-        selection.editor = editor;
+        let mut selection = Selection {
+            editor,
+            ..Default::default()
+        };
         let mut view = View {
             setup,
             session: 1,
